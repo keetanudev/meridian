@@ -1,0 +1,368 @@
+#!/usr/bin/env bash
+# Meridian supervisor — Phase 0.
+#
+# One-shot (single-instance) respawn wrapper: it launches a placeholder
+# shell process and respawns it if it exits, with exponential backoff
+# 1s, 2s, 4s, 8s, 16s, capped at 30s. Phase 0 launches NO QML surface;
+# the placeholder is a plain `sleep` loop process.
+#
+# Single instance is guaranteed with flock on
+# $XDG_RUNTIME_DIR/mer-shell.lock. Log: /tmp/mer-shell.log
+# (truncated on each successful start, after the lock is taken).
+set -u
+shopt -s execfail 2>/dev/null || true
+
+LOG_FILE=${MER_SHELL_LOG:-/tmp/mer-shell.log}
+WAIT_SECONDS=${MER_WAYLAND_WAIT_SECONDS:-10}
+PLACEHOLDER_SLEEP=${MER_PLACEHOLDER_SLEEP:-3600}
+
+usage() {
+    cat <<'EOF'
+Usage: mer-supervisor <start|stop|status>
+
+  start    Run the supervisor in the foreground (placeholder shell in
+           Phase 0; respawns with backoff 1s,2s,4s,8s,16s, cap 30s)
+  stop     Signal the running supervisor (from the pidfile) to stop
+  status   Print supervisor/placeholder pids; exit 0 iff running
+
+Environment overrides:
+  MER_PLACEHOLDER_SLEEP       Seconds passed to the placeholder `sleep`
+                              (default 3600; "infinity" also works)
+  MER_WAYLAND_WAIT_SECONDS    Max seconds to wait for the Wayland socket
+                              before each launch (default 10)
+  MER_SHELL_LOG               Log file (default /tmp/mer-shell.log)
+
+The lock file is $XDG_RUNTIME_DIR/mer-shell.lock and the pidfile is
+$XDG_RUNTIME_DIR/mer-supervisor.pid. A second `start` is refused.
+EOF
+}
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+resolve_runtime_dir() {
+    if [[ -n ${XDG_RUNTIME_DIR:-} ]]; then
+        printf '%s\n' "$XDG_RUNTIME_DIR"
+    else
+        printf '/run/user/%s\n' "$(id -u 2>/dev/null || echo 1000)"
+    fi
+}
+
+runtime_dir() {
+    local d=""
+    d=$(resolve_runtime_dir)
+    printf '%s' "$d"
+}
+
+log() {
+    local line
+    line=$(printf '%s [mer-supervisor pid=%s] %s' \
+        "$(date '+%Y-%m-%d %H:%M:%S %Z' 2>/dev/null || date)" "$$" "$*")
+    printf '%s\n' "$line" | tee -a "$LOG_FILE" 2>/dev/null || \
+        printf '%s\n' "$line"
+}
+
+# Re-derive session variables from the live environment. Called before
+# every launch/respawn so a restarted compositor session is picked up
+# where discovery is possible.
+refresh_env() {
+    local rt s d
+    rt=$(runtime_dir)
+    XDG_RUNTIME_DIR=$rt
+    export XDG_RUNTIME_DIR
+
+    if [[ -z ${WAYLAND_DISPLAY:-} ]]; then
+        for s in "$XDG_RUNTIME_DIR"/wayland-*; do
+            [[ -S $s ]] || continue
+            WAYLAND_DISPLAY=$(basename -- "$s")
+            break
+        done
+        [[ -n ${WAYLAND_DISPLAY:-} ]] && export WAYLAND_DISPLAY
+    fi
+
+    if [[ -z ${DBUS_SESSION_BUS_ADDRESS:-} && -S $XDG_RUNTIME_DIR/bus ]]; then
+        DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+        export DBUS_SESSION_BUS_ADDRESS
+    fi
+
+    if [[ -z ${HYPRLAND_INSTANCE_SIGNATURE:-} && -d $XDG_RUNTIME_DIR/hypr ]]; then
+        for d in "$XDG_RUNTIME_DIR"/hypr/*/; do
+            [[ -d $d ]] || continue
+            HYPRLAND_INSTANCE_SIGNATURE=$(basename -- "$d")
+            break
+        done
+        [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] && export HYPRLAND_INSTANCE_SIGNATURE
+    fi
+}
+
+wayland_socket() {
+    if [[ -z ${WAYLAND_DISPLAY:-} ]]; then
+        printf ''
+    elif [[ $WAYLAND_DISPLAY == /* ]]; then
+        printf '%s' "$WAYLAND_DISPLAY"
+    else
+        printf '%s/%s' "${XDG_RUNTIME_DIR:-$(runtime_dir)}" "$WAYLAND_DISPLAY"
+    fi
+}
+
+read_pidfile() {
+    local f=$1
+    [[ -f $f ]] || return 1
+    tr -d '[:space:]' < "$f" 2>/dev/null
+}
+
+cmdline_of() {
+    local pid=$1
+    if [[ -r /proc/$pid/cmdline ]]; then
+        tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null
+    fi
+}
+
+is_our_pid() {
+    local pid=$1 cmd=""
+    [[ $pid =~ ^[0-9]+$ ]] || return 1
+    kill -0 "$pid" 2>/dev/null || return 1
+    cmd=$(cmdline_of "$pid")
+    [[ $cmd == *mer-supervisor* ]]
+}
+
+child_pid_of() {
+    local sup=$1 c=""
+    if have pgrep; then
+        c=$(pgrep -P "$sup" 2>/dev/null | head -n 1)
+    fi
+    printf '%s' "$c"
+}
+
+# ------------------------------------------------------------------- start
+CHILD_PID=""
+SLEEP_PID=""
+STOPPING=0
+PID_FILE=""
+
+cleanup_pidfile() {
+    local cur=""
+    [[ -n $PID_FILE && -f $PID_FILE ]] || return 0
+    cur=$(tr -d '[:space:]' < "$PID_FILE" 2>/dev/null)
+    [[ $cur == "$$" ]] && rm -f -- "$PID_FILE"
+}
+
+on_signal() {
+    STOPPING=1
+    [[ -n $CHILD_PID ]] && kill "$CHILD_PID" 2>/dev/null
+    [[ -n $SLEEP_PID ]] && kill "$SLEEP_PID" 2>/dev/null
+    return 0
+}
+
+wait_for_wayland() {
+    # Bounded wait (MER_WAYLAND_WAIT_SECONDS, default 10) for the
+    # Wayland socket. Returns 1 only if stopping; a missing socket
+    # after the timeout is a WARN and the placeholder still launches
+    # (in Phase 0 the placeholder needs no display).
+    local sock="" i=0 total=0
+    total=$((WAIT_SECONDS * 10))
+    while :; do
+        refresh_env
+        sock=$(wayland_socket)
+        if [[ -n $sock && -S $sock ]]; then
+            log "Wayland socket $sock present (WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-})"
+            return 0
+        fi
+        [[ $STOPPING -eq 1 ]] && return 1
+        (( i >= total )) && break
+        sleep 0.2 9>&- 2>/dev/null || sleep 1
+        i=$((i + 1))
+    done
+    refresh_env
+    sock=$(wayland_socket)
+    if [[ -n $sock && -S $sock ]]; then
+        log "Wayland socket $sock appeared within ${WAIT_SECONDS}s"
+        return 0
+    fi
+    log "WARN Wayland socket not found after ${WAIT_SECONDS}s (socket=${sock:-unknown}); launching placeholder anyway"
+    return 0
+}
+
+cmd_start() {
+    local rt
+    rt=$(runtime_dir)
+    XDG_RUNTIME_DIR=$rt
+    export XDG_RUNTIME_DIR
+
+    if ! have flock; then
+        printf 'mer-supervisor: flock not found; cannot guarantee a single instance\n' >&2
+        return 1
+    fi
+    [[ $WAIT_SECONDS =~ ^[0-9]+$ ]] || {
+        printf 'mer-supervisor: MER_WAYLAND_WAIT_SECONDS must be a non-negative integer (got %s)\n' "$WAIT_SECONDS" >&2
+        return 2
+    }
+    [[ $PLACEHOLDER_SLEEP == infinity || $PLACEHOLDER_SLEEP =~ ^[0-9]+([.][0-9]*)?$ ]] || {
+        printf 'mer-supervisor: MER_PLACEHOLDER_SLEEP must be seconds or "infinity" (got %s)\n' "$PLACEHOLDER_SLEEP" >&2
+        return 2
+    }
+
+    if [[ ! -d $XDG_RUNTIME_DIR ]]; then
+        mkdir -p -- "$XDG_RUNTIME_DIR" 2>/dev/null || {
+            printf 'mer-supervisor: cannot create runtime dir %s\n' "$XDG_RUNTIME_DIR" >&2
+            return 1
+        }
+    fi
+
+    local lock_file="$XDG_RUNTIME_DIR/mer-shell.lock"
+    PID_FILE="$XDG_RUNTIME_DIR/mer-supervisor.pid"
+
+    # Take the flock BEFORE truncating the log or touching the pidfile,
+    # so a refused duplicate never disturbs the running instance.
+    exec 9>>"$lock_file" || {
+        printf 'mer-supervisor: cannot open lock file %s\n' "$lock_file" >&2
+        return 1
+    }
+    if ! flock -n 9; then
+        printf 'mer-supervisor: already running (lock %s held; pidfile: %s)\n' \
+            "$lock_file" "$PID_FILE" >&2
+        return 1
+    fi
+
+    if ! : > "$LOG_FILE" 2>/dev/null; then
+        printf 'mer-supervisor: cannot write log file %s\n' "$LOG_FILE" >&2
+        return 1
+    fi
+    printf '%s\n' "$$" > "$PID_FILE" || {
+        printf 'mer-supervisor: cannot write pidfile %s\n' "$PID_FILE" >&2
+        return 1
+    }
+
+    trap on_signal TERM INT HUP
+    trap 'cleanup_pidfile' EXIT
+
+    log "starting supervisor pid=$$ lock=$lock_file log=$LOG_FILE"
+    log "placeholder: sleep $PLACEHOLDER_SLEEP (Phase 0: no QML shell)"
+
+    local delay=1 rc=0
+    while [[ $STOPPING -eq 0 ]]; do
+        refresh_env
+        wait_for_wayland || break
+        [[ $STOPPING -eq 1 ]] && break
+
+        log "launching placeholder shell (sleep $PLACEHOLDER_SLEEP) WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-unset} XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR HYPRLAND_INSTANCE_SIGNATURE=${HYPRLAND_INSTANCE_SIGNATURE:-unset} DBUS_SESSION_BUS_ADDRESS=${DBUS_SESSION_BUS_ADDRESS:-unset}"
+        sleep "$PLACEHOLDER_SLEEP" 9>&- >>"$LOG_FILE" 2>&1 &
+        CHILD_PID=$!
+        log "placeholder launched child_pid=$CHILD_PID"
+
+        wait "$CHILD_PID" 2>/dev/null
+        rc=$?
+        CHILD_PID=""
+
+        [[ $STOPPING -eq 1 ]] && break
+
+        log "placeholder exited rc=$rc; respawn in ${delay}s (backoff 1s,2s,4s,8s,16s cap 30s)"
+        sleep "$delay" 9>&- &
+        SLEEP_PID=$!
+        wait "$SLEEP_PID" 2>/dev/null
+        SLEEP_PID=""
+        [[ $STOPPING -eq 1 ]] && break
+
+        delay=$((delay * 2))
+        [[ $delay -gt 30 ]] && delay=30
+    done
+
+    log "stopping supervisor pid=$$"
+    cleanup_pidfile
+    trap - EXIT
+    return 0
+}
+
+# -------------------------------------------------------------------- stop
+cmd_stop() {
+    local rt pid_file pid cmd="" i=0
+    rt=$(runtime_dir)
+    pid_file="$rt/mer-supervisor.pid"
+
+    if [[ ! -f $pid_file ]]; then
+        printf 'mer-supervisor: not running (no pidfile at %s)\n' "$pid_file" >&2
+        return 1
+    fi
+    pid=$(read_pidfile "$pid_file")
+    if [[ ! $pid =~ ^[0-9]+$ ]]; then
+        printf 'mer-supervisor: invalid pid %s in %s\n' "${pid:-<empty>}" "$pid_file" >&2
+        return 1
+    fi
+    if ! kill -0 "$pid" 2>/dev/null; then
+        rm -f -- "$pid_file"
+        printf 'mer-supervisor: not running (stale pidfile for pid %s removed)\n' "$pid" >&2
+        return 1
+    fi
+    cmd=$(cmdline_of "$pid")
+    if [[ -n $cmd && $cmd != *mer-supervisor* ]]; then
+        printf 'mer-supervisor: pid %s is not a mer-supervisor (%s); refusing to signal it\n' "$pid" "$cmd" >&2
+        return 1
+    fi
+
+    printf 'mer-supervisor: stopping pid=%s\n' "$pid"
+    kill -TERM "$pid" 2>/dev/null || {
+        printf 'mer-supervisor: failed to signal pid %s\n' "$pid" >&2
+        return 1
+    }
+    while kill -0 "$pid" 2>/dev/null; do
+        (( i >= 50 )) && break
+        sleep 0.2 2>/dev/null || sleep 1
+        i=$((i + 1))
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+        printf 'mer-supervisor: pid %s did not exit within 10s of SIGTERM\n' "$pid" >&2
+        return 1
+    fi
+    printf 'mer-supervisor: stopped pid=%s\n' "$pid"
+    return 0
+}
+
+# ------------------------------------------------------------------ status
+cmd_status() {
+    local rt pid_file lock_file pid child=""
+    rt=$(runtime_dir)
+    pid_file="$rt/mer-supervisor.pid"
+    lock_file="$rt/mer-shell.lock"
+
+    if [[ ! -f $pid_file ]]; then
+        printf 'mer-supervisor: status=not-running pid=none lock=%s (no pidfile at %s)\n' \
+            "$lock_file" "$pid_file"
+        return 1
+    fi
+    pid=$(read_pidfile "$pid_file")
+    if [[ ! $pid =~ ^[0-9]+$ ]] || ! kill -0 "$pid" 2>/dev/null; then
+        printf 'mer-supervisor: status=not-running pid=%s lock=%s (stale pidfile)\n' \
+            "${pid:-invalid}" "$lock_file"
+        return 1
+    fi
+    if ! is_our_pid "$pid"; then
+        printf 'mer-supervisor: status=inconsistent pid=%s lock=%s (pidfile pid is not a mer-supervisor)\n' \
+            "$pid" "$lock_file"
+        return 1
+    fi
+    child=$(child_pid_of "$pid")
+    printf 'mer-supervisor: status=running pid=%s child_pid=%s lock=%s log=%s\n' \
+        "$pid" "${child:-none}" "$lock_file" "$LOG_FILE"
+    return 0
+}
+
+main() {
+    if [[ $# -eq 0 ]]; then
+        printf 'mer-supervisor: missing command\n\n' >&2
+        usage >&2
+        return 2
+    fi
+    case $1 in
+        start)  shift; cmd_start "$@" ;;
+        stop)   shift; cmd_stop "$@" ;;
+        status) shift; cmd_status "$@" ;;
+        -h|--help|help) usage ;;
+        *)
+            printf 'mer-supervisor: unknown command: %s\n' "$1" >&2
+            printf "Run 'mer-supervisor --help' for usage.\n" >&2
+            return 2
+            ;;
+    esac
+}
+
+main "$@"
+exit $?

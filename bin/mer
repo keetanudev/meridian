@@ -1,0 +1,490 @@
+#!/usr/bin/env bash
+# Meridian CLI (`mer`) — Phase 0 scaffold.
+#
+# Documented Phase 0 choice: unimplemented subcommands print
+# "not implemented in Phase 0" and exit 0. They never perform
+# destructive (or any live) actions.
+set -u
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+usage() {
+    cat <<'EOF'
+Meridian — One shell. Every surface.
+
+Usage: mer <subcommand> [options]
+
+Subcommands:
+  update    Update Meridian components (Phase 0 stub)
+  doctor    Run portable Phase 0 health checks
+  theme     Theme switching (Phase 0 stub)
+  scale     Display scaling (Phase 0 stub)
+  lock      Screen lock (Phase 0 stub)
+  rescue    Launch a standalone terminal fallback (kitty -> foot -> alacritty)
+  idle      Idle handling (Phase 0 stub)
+  default   Default settings (Phase 0 stub)
+
+Options:
+  -h, --help  Show this help
+
+Phase 0: stubs are non-destructive and exit 0 with a
+"not implemented in Phase 0" message. Nothing here deploys live.
+EOF
+}
+
+stub_usage() {
+    local sub=$1
+    printf 'Usage: mer %s [options]\n' "$sub"
+    printf 'mer %s: stub — not implemented in Phase 0; no actions are taken.\n' "$sub"
+}
+
+run3() {
+    if have timeout; then
+        timeout 3 "$@"
+    else
+        "$@"
+    fi
+}
+
+# ---------------------------------------------------------------- rescue
+cmd_rescue() {
+    local dry=0 arg term found=""
+    local -a term_args=()
+    for arg in "$@"; do
+        case $arg in
+            -h|--help)
+                cat <<'EOF'
+Usage: mer rescue [--dry-run] [-- <terminal args>]
+
+Launch a standalone terminal fallback, trying in order:
+  kitty -> foot -> alacritty
+
+This is a plain terminal launch only. It does not depend on,
+start, or require any QML/Quickshell shell surface.
+  --dry-run   Print the terminal that would be launched, launch nothing
+EOF
+                return 0
+                ;;
+            --dry-run|--print-command) dry=1 ;;
+            --) ;;
+            *) term_args+=("$arg") ;;
+        esac
+    done
+    if [[ ${MER_RESCUE_DRY_RUN:-0} == 1 ]]; then
+        dry=1
+    fi
+    for term in kitty foot alacritty; do
+        if have "$term"; then
+            found=$term
+            break
+        fi
+    done
+    if [[ -z $found ]]; then
+        printf 'mer rescue: no terminal found (looked for kitty, foot, alacritty)\n' >&2
+        return 127
+    fi
+    if [[ $dry -eq 1 ]]; then
+        printf 'mer rescue: would exec %s\n' "$found"
+        return 0
+    fi
+    exec "$found" ${term_args[@]+"${term_args[@]}"}
+}
+
+# ----------------------------------------------------------------- doctor
+DOCTOR_FAILS=0
+DOCTOR_WARNS=0
+
+d_report() {
+    local status=$1 num=$2 name=$3 reason=$4
+    printf '%s %s. %s: %s\n' "$status" "$num" "$name" "$reason"
+    case $status in
+        FAIL) DOCTOR_FAILS=$((DOCTOR_FAILS + 1)) ;;
+        WARN) DOCTOR_WARNS=$((DOCTOR_WARNS + 1)) ;;
+    esac
+}
+
+cmd_doctor() {
+    local clear_preview=0 arg
+    for arg in "$@"; do
+        case $arg in
+            -h|--help)
+                cat <<'EOF'
+Usage: mer doctor [--clear-preview] [--help]
+
+Run the Phase 0 portable checks (init, Wayland, D-Bus, portal,
+notifications, supervisor lock/PID, rescue bind, stale previews).
+Each check prints OK, WARN, or FAIL with a one-line reason.
+Exit status is non-zero only if at least one check FAILs.
+
+  --clear-preview   Delete stale preview files under
+                    $XDG_RUNTIME_DIR/meridian/ (never done implicitly)
+EOF
+                return 0
+                ;;
+            --clear-preview) clear_preview=1 ;;
+            *)
+                printf 'mer doctor: unknown option: %s\n' "$arg" >&2
+                return 2
+                ;;
+        esac
+    done
+
+    DOCTOR_FAILS=0
+    DOCTOR_WARNS=0
+
+    local xdg_runtime=${XDG_RUNTIME_DIR:-}
+    if [[ -z $xdg_runtime ]]; then
+        xdg_runtime="/run/user/$(id -u 2>/dev/null || echo 1000)"
+    fi
+
+    # 1. init detection ---------------------------------------------------
+    local pid1_comm=""
+    if have ps; then
+        pid1_comm=$(ps -p 1 -o comm= 2>/dev/null | tr -d '[:space:]')
+    fi
+    if [[ -d /run/systemd/system || $pid1_comm == systemd ]]; then
+        d_report OK 1 "init detection" \
+            "systemd detected (/run/systemd/system${pid1_comm:+, PID 1 comm: $pid1_comm})"
+    elif [[ -e /etc/artix-release ]]; then
+        d_report OK 1 "init detection" \
+            "OpenRC detected (/etc/artix-release${pid1_comm:+, PID 1 comm: $pid1_comm})"
+    elif have rc-service; then
+        d_report OK 1 "init detection" "OpenRC detected (rc-service present)"
+    else
+        d_report FAIL 1 "init detection" \
+            "unknown init: no /run/systemd/system, no /etc/artix-release, no rc-service"
+    fi
+
+    # 2. Wayland socket ---------------------------------------------------
+    local wl="" sock=""
+    wl=${WAYLAND_DISPLAY:-}
+    if [[ -n $wl ]]; then
+        case $wl in
+            /*) sock=$wl ;;
+            *)  sock="$xdg_runtime/$wl" ;;
+        esac
+    else
+        local cand
+        for cand in "$xdg_runtime"/wayland-*; do
+            if [[ -S $cand ]]; then
+                sock=$cand
+                break
+            fi
+        done
+    fi
+    if [[ -n $sock && -S $sock ]]; then
+        local wl_note="Wayland socket $sock present"
+        [[ -z ${WAYLAND_DISPLAY:-} ]] && wl_note="WAYLAND_DISPLAY unset, but Wayland socket $sock present"
+        d_report OK 2 "Wayland socket" "$wl_note"
+    elif [[ -n ${WAYLAND_DISPLAY:-} && -n $sock ]]; then
+        local hypr_running=0
+        if [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]]; then
+            hypr_running=1
+        elif have pgrep && pgrep -x Hyprland >/dev/null 2>&1; then
+            hypr_running=1
+        fi
+        if [[ $hypr_running -eq 1 ]]; then
+            d_report FAIL 2 "Wayland socket" \
+                "WAYLAND_DISPLAY=${WAYLAND_DISPLAY} but socket $sock is missing in a live session"
+        else
+            d_report WARN 2 "Wayland socket" \
+                "socket $sock missing and no live Hyprland session detected; live probe skipped"
+        fi
+    else
+        d_report WARN 2 "Wayland socket" \
+            "WAYLAND_DISPLAY unset and no Wayland socket under $xdg_runtime; live probe skipped (no session)"
+    fi
+
+    # 3. D-Bus session bus ------------------------------------------------
+    local dbus_addr=${DBUS_SESSION_BUS_ADDRESS:-}
+    local dbus_sock=""
+    if [[ -z $dbus_addr && -S $xdg_runtime/bus ]]; then
+        dbus_addr="unix:path=$xdg_runtime/bus"
+        DBUS_SESSION_BUS_ADDRESS=$dbus_addr
+        export DBUS_SESSION_BUS_ADDRESS
+    fi
+    case $dbus_addr in
+        unix:path=*) dbus_sock=${dbus_addr#unix:path=}; dbus_sock=${dbus_sock%%,*} ;;
+    esac
+
+    local dbus_ok=0 dbus_how=""
+    if [[ -n $dbus_addr ]]; then
+        if have busctl; then
+            local bout=""
+            if bout=$(run3 busctl --address="$dbus_addr" list 2>/dev/null) && [[ -n $bout ]]; then
+                dbus_ok=1; dbus_how="busctl list succeeded"
+            fi
+        fi
+        if [[ $dbus_ok -eq 0 ]] && have dbus-send; then
+            if run3 dbus-send --session --dest=org.freedesktop.DBus \
+                    --print-reply /org/freedesktop/DBus \
+                    org.freedesktop.DBus.Peer.Ping >/dev/null 2>&1; then
+                dbus_ok=1; dbus_how="dbus-send Peer.Ping succeeded"
+            fi
+        fi
+    fi
+
+    if [[ $dbus_ok -eq 1 ]]; then
+        d_report OK 3 "D-Bus session bus" \
+            "reachable at ${dbus_addr:-session bus} ($dbus_how)"
+    elif [[ -n $dbus_addr ]] && { have busctl || have dbus-send; }; then
+        d_report FAIL 3 "D-Bus session bus" \
+            "$dbus_addr set but bus unreachable (busctl/dbus-send probes failed)"
+    elif [[ -n $dbus_addr ]]; then
+        if [[ -n $dbus_sock && -S $dbus_sock ]]; then
+            d_report WARN 3 "D-Bus session bus" \
+                "bus socket $dbus_sock present but busctl/dbus-send missing; reachability unverified"
+        else
+            d_report WARN 3 "D-Bus session bus" \
+                "cannot verify D-Bus bus (busctl and dbus-send missing)"
+        fi
+    else
+        d_report WARN 3 "D-Bus session bus" \
+            "DBUS_SESSION_BUS_ADDRESS unset and no bus socket at $xdg_runtime/bus; live probe skipped (no session)"
+    fi
+
+    # Helpers for checks 4 and 5 (only meaningful when dbus_ok=1).
+    local activatable=""
+    if [[ $dbus_ok -eq 1 ]]; then
+        if have busctl; then
+            activatable=$(run3 busctl --address="$dbus_addr" call \
+                org.freedesktop.DBus /org/freedesktop/DBus \
+                org.freedesktop.DBus ListActivatableNames 2>/dev/null || true)
+        elif have dbus-send; then
+            activatable=$(run3 dbus-send --session --print-reply \
+                --dest=org.freedesktop.DBus /org/freedesktop/DBus \
+                org.freedesktop.DBus.ListActivatableNames 2>/dev/null || true)
+        fi
+    fi
+
+    dbus_owner() {
+        local name=$1 out=""
+        if have busctl; then
+            out=$(run3 busctl --address="$dbus_addr" call \
+                org.freedesktop.DBus /org/freedesktop/DBus \
+                org.freedesktop.DBus GetNameOwner s "$name" 2>/dev/null) || return 1
+        elif have dbus-send; then
+            out=$(run3 dbus-send --session --print-reply \
+                --dest=org.freedesktop.DBus /org/freedesktop/DBus \
+                org.freedesktop.DBus.GetNameOwner string:"$name" 2>/dev/null) || return 1
+        else
+            return 1
+        fi
+        printf '%s\n' "$out" | sed -n 's/.*"\([^"]*\)".*/\1/p' | head -n 1
+    }
+
+    is_activatable() {
+        case $activatable in
+            *'"'$1'"'*) return 0 ;;
+            *) return 1 ;;
+        esac
+    }
+
+    # 4. portal -----------------------------------------------------------
+    if [[ $dbus_ok -ne 1 ]]; then
+        d_report WARN 4 "portal D-Bus name" \
+            "org.freedesktop.portal.Desktop not probed; no reachable session bus (live probe skipped)"
+    else
+        local portal_owner=""
+        if portal_owner=$(dbus_owner org.freedesktop.portal.Desktop) && [[ -n $portal_owner ]]; then
+            d_report OK 4 "portal D-Bus name" \
+                "org.freedesktop.portal.Desktop owned by $portal_owner"
+        elif is_activatable org.freedesktop.portal.Desktop; then
+            d_report OK 4 "portal D-Bus name" \
+                "org.freedesktop.portal.Desktop has no owner but is activatable (on-demand)"
+        else
+            d_report WARN 4 "portal D-Bus name" \
+                "org.freedesktop.portal.Desktop not owned and not activatable"
+        fi
+    fi
+
+    # 5. notifications ------------------------------------------------------
+    if [[ $dbus_ok -ne 1 ]]; then
+        d_report WARN 5 "notification name owner" \
+            "org.freedesktop.Notifications not probed; no reachable session bus (live probe skipped)"
+    else
+        local notif_owner=""
+        if notif_owner=$(dbus_owner org.freedesktop.Notifications) && [[ -n $notif_owner ]]; then
+            local notif_detail="$notif_owner" sout="" spid="" scomm=""
+            if have busctl; then
+                sout=$(run3 busctl --address="$dbus_addr" status \
+                    org.freedesktop.Notifications 2>/dev/null || true)
+                spid=$(printf '%s\n' "$sout" | sed -n 's/^PID=//p' | head -n 1)
+                scomm=$(printf '%s\n' "$sout" | sed -n 's/^Comm=//p' | head -n 1)
+                [[ -n $spid ]] && notif_detail="$notif_owner pid=$spid"
+                [[ -n $scomm ]] && notif_detail="$notif_detail comm=$scomm"
+            fi
+            d_report OK 5 "notification name owner" \
+                "org.freedesktop.Notifications owner: $notif_detail"
+        elif is_activatable org.freedesktop.Notifications; then
+            d_report WARN 5 "notification name owner" \
+                "org.freedesktop.Notifications owner: none (activatable; no notification daemon in Phase 0)"
+        else
+            d_report WARN 5 "notification name owner" \
+                "org.freedesktop.Notifications owner: none (not activatable; no notification daemon in Phase 0)"
+        fi
+    fi
+
+    # 6. shell lock file ----------------------------------------------------
+    local lock_file="$xdg_runtime/mer-shell.lock"
+    if [[ -e $lock_file ]]; then
+        d_report OK 6 "shell lock file" "present at $lock_file"
+    else
+        d_report WARN 6 "shell lock file" \
+            "missing at $lock_file (expected in Phase 0 until the supervisor is started)"
+    fi
+
+    # 7. optional deep-lock probe -------------------------------------------
+    local deep_lock="$xdg_runtime/mer-lock.lock"
+    if [[ -e $deep_lock ]]; then
+        d_report OK 7 "deep-lock probe (optional)" "present at $deep_lock"
+    else
+        d_report OK 7 "deep-lock probe (optional)" \
+            "absent at $deep_lock; optional and not required in Phase 0"
+    fi
+
+    # 8. supervisor PID / lock consistency ----------------------------------
+    local pid_file="$xdg_runtime/mer-supervisor.pid"
+    local lock_held=unknown
+    if have flock && [[ -e $lock_file ]]; then
+        if flock -n "$lock_file" true >/dev/null 2>&1; then
+            lock_held=free
+        else
+            lock_held=held
+        fi
+    fi
+    if [[ ! -f $pid_file ]]; then
+        if [[ $lock_held == held ]]; then
+            d_report FAIL 8 "supervisor PID/lock consistency" \
+                "lock $lock_file is held but no pidfile at $pid_file"
+        else
+            d_report WARN 8 "supervisor PID/lock consistency" \
+                "supervisor not running (no pidfile at $pid_file, lock state: $lock_held)"
+        fi
+    else
+        local sup_pid=""
+        sup_pid=$(tr -d '[:space:]' < "$pid_file" 2>/dev/null)
+        if [[ ! $sup_pid =~ ^[0-9]+$ ]]; then
+            d_report FAIL 8 "supervisor PID/lock consistency" \
+                "pidfile $pid_file contains invalid pid '${sup_pid:-}'"
+        elif ! kill -0 "$sup_pid" 2>/dev/null; then
+            d_report FAIL 8 "supervisor PID/lock consistency" \
+                "stale pidfile: pid $sup_pid from $pid_file is not alive"
+        else
+            local sup_cmd=""
+            [[ -r /proc/$sup_pid/cmdline ]] && \
+                sup_cmd=$(tr '\0' ' ' < "/proc/$sup_pid/cmdline" 2>/dev/null)
+            if [[ -n $sup_cmd && $sup_cmd != *mer-supervisor* ]]; then
+                d_report FAIL 8 "supervisor PID/lock consistency" \
+                    "pid $sup_pid in $pid_file is not a mer-supervisor process ('$sup_cmd')"
+            elif [[ $lock_held == free ]]; then
+                d_report FAIL 8 "supervisor PID/lock consistency" \
+                    "pid $sup_pid alive but lock $lock_file is free (inconsistent)"
+            else
+                d_report OK 8 "supervisor PID/lock consistency" \
+                    "running pid=$sup_pid, lock state: $lock_held"
+            fi
+        fi
+    fi
+
+    # 9. rescue bind ----------------------------------------------------------
+    local hypr_dir="${HOME:-}/.config/hypr" rescue_hit=""
+    if [[ -n ${HOME:-} && -d $hypr_dir ]]; then
+        rescue_hit=$(grep -R -I -l 'meridian-rescue' "$hypr_dir" 2>/dev/null | head -n 1)
+    fi
+    if [[ -n $rescue_hit ]]; then
+        d_report OK 9 "rescue bind" "meridian-rescue snippet found in $rescue_hit"
+    else
+        d_report WARN 9 "rescue bind" \
+            "no meridian-rescue snippet under ${hypr_dir:-~/.config/hypr} (expected in Phase 0; not deployed)"
+    fi
+
+    # 10. stale previews ------------------------------------------------------
+    local preview_dir="$xdg_runtime/meridian"
+    local max_age=${MER_PREVIEW_MAX_AGE_SECONDS:-86400}
+    [[ $max_age =~ ^[0-9]+$ ]] || max_age=86400
+    if [[ ! -d $preview_dir ]]; then
+        d_report OK 10 "stale preview detection" "no preview directory at $preview_dir"
+    else
+        local now_s total=0 stale=0
+        now_s=$(date +%s 2>/dev/null || echo 0)
+        local -a stale_files=()
+        local f mtime
+        while IFS= read -r -d '' f; do
+            total=$((total + 1))
+            mtime=$(stat -c %Y "$f" 2>/dev/null || echo "$now_s")
+            if [[ $now_s -ge $mtime ]] && (( now_s - mtime > max_age )); then
+                stale=$((stale + 1))
+                stale_files+=("$f")
+            fi
+        done < <(find "$preview_dir" -type f -print0 2>/dev/null)
+
+        if [[ $clear_preview -eq 1 && $stale -gt 0 ]]; then
+            local cleared=0 cf
+            for cf in "${stale_files[@]}"; do
+                if rm -f -- "$cf" 2>/dev/null; then
+                    cleared=$((cleared + 1))
+                fi
+            done
+            d_report OK 10 "stale preview detection" \
+                "cleared $cleared stale preview file(s) under $preview_dir; auto-clear policy: previews older than ${max_age}s are stale and may be removed with --clear-preview"
+        elif [[ $stale -gt 0 ]]; then
+            d_report WARN 10 "stale preview detection" \
+                "$stale of $total preview file(s) under $preview_dir older than ${max_age}s; auto-clear policy: stale previews are removed only via 'mer doctor --clear-preview' in Phase 0 (nothing deleted)"
+        elif [[ $total -gt 0 ]]; then
+            d_report OK 10 "stale preview detection" \
+                "$total preview file(s) under $preview_dir, none stale (older than ${max_age}s)"
+        else
+            d_report OK 10 "stale preview detection" "preview directory $preview_dir is empty"
+        fi
+    fi
+
+    printf 'mer doctor: %d FAIL, %d WARN\n' "$DOCTOR_FAILS" "$DOCTOR_WARNS"
+    [[ $DOCTOR_FAILS -eq 0 ]]
+}
+
+# ------------------------------------------------------------------- main
+main() {
+    if [[ $# -eq 0 ]]; then
+        printf 'mer: missing subcommand\n\n' >&2
+        usage >&2
+        return 2
+    fi
+
+    local cmd=$1
+    shift
+
+    case $cmd in
+        -h|--help)
+            usage
+            return 0
+            ;;
+        doctor)
+            cmd_doctor "$@"
+            return $?
+            ;;
+        rescue)
+            cmd_rescue "$@"
+            return $?
+            ;;
+        update|theme|scale|lock|idle|default)
+            local a
+            for a in "$@"; do
+                if [[ $a == --help || $a == -h ]]; then
+                    stub_usage "$cmd"
+                    return 0
+                fi
+            done
+            printf 'mer %s: not implemented in Phase 0\n' "$cmd"
+            return 0
+            ;;
+        *)
+            printf 'mer: unknown subcommand: %s\n' "$cmd" >&2
+            printf "Run 'mer --help' for the list of subcommands.\n" >&2
+            return 2
+            ;;
+    esac
+}
+
+main "$@"
+exit $?
