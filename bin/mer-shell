@@ -1,0 +1,301 @@
+#!/usr/bin/env bash
+# Meridian shell launcher — Phase 1a (dev mode).
+#
+# Launches Quickshell directly from ~/meridian/share/quickshell/shell.qml.
+# Nothing is deployed to ~/.config/meridian in Phase 1a.
+#
+# Single instance: flock on $XDG_RUNTIME_DIR/mer-shell-instance.lock
+# (deliberately distinct from lib/mer-supervisor's mer-shell.lock, so
+# the supervisor contract is unchanged), a pre-check refusing to start
+# a second quickshell, and quickshell's own --no-duplicate flag.
+set -u
+
+MERIDIAN_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+SHELL_QML=${MER_SHELL_QML:-$MERIDIAN_ROOT/share/quickshell/shell.qml}
+WAIT_SECONDS=${MER_WAYLAND_WAIT_SECONDS:-10}
+
+usage() {
+    cat <<'EOF'
+Usage: mer-shell [start|stop|status] [--dry-run]
+
+  start      Launch the Meridian shell in the foreground (default)
+  stop       Signal the running meridian shell (from the pidfile)
+  status     Print running meridian shell pid; exit 0 iff running
+  --dry-run  Print the resolved quickshell command and env, launch nothing
+
+Environment overrides:
+  MER_SHELL_QML               QML entry point
+                              (default <repo>/share/quickshell/shell.qml)
+  MER_WAYLAND_WAIT_SECONDS    Max seconds to wait for the Wayland socket
+                              before launching (default 10, socket-gated)
+  MER_QUICKSHELL_BIN          quickshell binary (default: from PATH)
+
+The instance lock is $XDG_RUNTIME_DIR/mer-shell-instance.lock and the
+pidfile is $XDG_RUNTIME_DIR/meridian-shell.pid.
+EOF
+}
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+runtime_dir() {
+    if [[ -n ${XDG_RUNTIME_DIR:-} ]]; then
+        printf '%s' "$XDG_RUNTIME_DIR"
+    else
+        printf '/run/user/%s' "$(id -u 2>/dev/null || echo 1000)"
+    fi
+}
+
+resolve_qs() {
+    if [[ -n ${MER_QUICKSHELL_BIN:-} ]]; then
+        printf '%s' "$MER_QUICKSHELL_BIN"
+    elif have quickshell; then
+        command -v quickshell
+    elif have qs; then
+        command -v qs
+    fi
+}
+
+refresh_env() {
+    local rt s
+    rt=$(runtime_dir)
+    XDG_RUNTIME_DIR=$rt
+    export XDG_RUNTIME_DIR
+
+    if [[ -z ${WAYLAND_DISPLAY:-} ]]; then
+        for s in "$XDG_RUNTIME_DIR"/wayland-*; do
+            [[ -S $s ]] || continue
+            WAYLAND_DISPLAY=$(basename -- "$s")
+            break
+        done
+        [[ -n ${WAYLAND_DISPLAY:-} ]] && export WAYLAND_DISPLAY
+    fi
+
+    if [[ -z ${DBUS_SESSION_BUS_ADDRESS:-} && -S $XDG_RUNTIME_DIR/bus ]]; then
+        DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+        export DBUS_SESSION_BUS_ADDRESS
+    fi
+
+    if [[ -z ${HYPRLAND_INSTANCE_SIGNATURE:-} && -d $XDG_RUNTIME_DIR/hypr ]]; then
+        for s in "$XDG_RUNTIME_DIR"/hypr/*/; do
+            [[ -d $s ]] || continue
+            HYPRLAND_INSTANCE_SIGNATURE=$(basename -- "$s")
+            break
+        done
+        [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] && export HYPRLAND_INSTANCE_SIGNATURE
+    fi
+}
+
+wayland_socket() {
+    if [[ -z ${WAYLAND_DISPLAY:-} ]]; then
+        printf ''
+    elif [[ $WAYLAND_DISPLAY == /* ]]; then
+        printf '%s' "$WAYLAND_DISPLAY"
+    else
+        printf '%s/%s' "${XDG_RUNTIME_DIR:-$(runtime_dir)}" "$WAYLAND_DISPLAY"
+    fi
+}
+
+wait_for_wayland() {
+    local sock="" i=0 total=0
+    total=$((WAIT_SECONDS * 10))
+    while :; do
+        refresh_env
+        sock=$(wayland_socket)
+        [[ -n $sock && -S $sock ]] && return 0
+        (( i >= total )) && break
+        sleep 0.2 2>/dev/null || sleep 1
+        i=$((i + 1))
+    done
+    refresh_env
+    sock=$(wayland_socket)
+    [[ -n $sock && -S $sock ]] && return 0
+    return 1
+}
+
+cmdline_of() {
+    local pid=$1
+    if [[ -r /proc/$pid/cmdline ]]; then
+        tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null
+    fi
+}
+
+pidfile_path() { printf '%s/meridian-shell.pid' "$(runtime_dir)"; }
+lockfile_path() { printf '%s/mer-shell-instance.lock' "$(runtime_dir)"; }
+
+read_pidfile() {
+    local f=$1
+    [[ -f $f ]] || return 1
+    tr -d '[:space:]' < "$f" 2>/dev/null
+}
+
+is_meridian_shell_pid() {
+    local pid=$1 cmd=""
+    [[ $pid =~ ^[0-9]+$ ]] || return 1
+    kill -0 "$pid" 2>/dev/null || return 1
+    cmd=$(cmdline_of "$pid")
+    [[ $cmd == *quickshell* && $cmd == *meridian* ]]
+}
+
+cmd_status() {
+    local pf pid
+    pf=$(pidfile_path)
+    if [[ ! -f $pf ]]; then
+        printf 'mer-shell: status=not-running pid=none (no pidfile at %s)\n' "$pf"
+        return 1
+    fi
+    pid=$(read_pidfile "$pf")
+    if [[ $pid =~ ^[0-9]+$ ]] && is_meridian_shell_pid "$pid"; then
+        printf 'mer-shell: status=running pid=%s qml=%s\n' "$pid" "$SHELL_QML"
+        return 0
+    fi
+    printf 'mer-shell: status=not-running pid=%s (stale pidfile at %s)\n' "${pid:-invalid}" "$pf"
+    return 1
+}
+
+cmd_stop() {
+    local pf pid cmd="" i=0
+    pf=$(pidfile_path)
+    if [[ ! -f $pf ]]; then
+        printf 'mer-shell: not running (no pidfile at %s)\n' "$pf" >&2
+        return 1
+    fi
+    pid=$(read_pidfile "$pf")
+    if [[ ! $pid =~ ^[0-9]+$ ]] || ! kill -0 "$pid" 2>/dev/null; then
+        rm -f -- "$pf"
+        printf 'mer-shell: not running (stale pidfile for pid %s removed)\n' "${pid:-invalid}" >&2
+        return 1
+    fi
+    cmd=$(cmdline_of "$pid")
+    if [[ $cmd != *quickshell* || $cmd != *meridian* ]]; then
+        printf 'mer-shell: pid %s is not the meridian quickshell (%s); refusing to signal it\n' "$pid" "$cmd" >&2
+        return 1
+    fi
+    printf 'mer-shell: stopping pid=%s\n' "$pid"
+    kill -TERM "$pid" 2>/dev/null || {
+        printf 'mer-shell: failed to signal pid %s\n' "$pid" >&2
+        return 1
+    }
+    while kill -0 "$pid" 2>/dev/null; do
+        (( i >= 50 )) && break
+        sleep 0.2 2>/dev/null || sleep 1
+        i=$((i + 1))
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+        printf 'mer-shell: pid %s did not exit within 10s of SIGTERM\n' "$pid" >&2
+        return 1
+    fi
+    rm -f -- "$pf"
+    printf 'mer-shell: stopped pid=%s\n' "$pid"
+    return 0
+}
+
+cmd_start() {
+    local dry=0 arg
+    for arg in "$@"; do
+        case $arg in
+            --dry-run) dry=1 ;;
+            -h|--help) usage; return 0 ;;
+            *)
+                printf 'mer-shell: unknown option: %s\n' "$arg" >&2
+                return 2
+                ;;
+        esac
+    done
+
+    [[ $WAIT_SECONDS =~ ^[0-9]+$ ]] || {
+        printf 'mer-shell: MER_WAYLAND_WAIT_SECONDS must be a non-negative integer (got %s)\n' "$WAIT_SECONDS" >&2
+        return 2
+    }
+
+    local qs=""
+    qs=$(resolve_qs)
+    if [[ -z $qs ]]; then
+        printf 'mer-shell: quickshell not found in PATH (looked for quickshell, qs)\n' >&2
+        return 1
+    fi
+    if [[ ! -f $SHELL_QML ]]; then
+        printf 'mer-shell: shell QML not found: %s\n' "$SHELL_QML" >&2
+        return 1
+    fi
+    if ! have flock; then
+        printf 'mer-shell: flock not found; cannot guarantee a single instance\n' >&2
+        return 1
+    fi
+
+    refresh_env
+
+    if [[ $dry -eq 1 ]]; then
+        printf 'mer-shell: would exec %s -n -p %s\n' "$qs" "$SHELL_QML"
+        printf 'mer-shell: WAYLAND_DISPLAY=%s XDG_RUNTIME_DIR=%s DBUS_SESSION_BUS_ADDRESS=%s HYPRLAND_INSTANCE_SIGNATURE=%s\n' \
+            "${WAYLAND_DISPLAY:-unset}" "$XDG_RUNTIME_DIR" \
+            "${DBUS_SESSION_BUS_ADDRESS:-unset}" "${HYPRLAND_INSTANCE_SIGNATURE:-unset}"
+        return 0
+    fi
+
+    # Refuse to start a second quickshell of any configuration.
+    local existing=""
+    if have pgrep; then
+        existing=$(pgrep -x quickshell 2>/dev/null | tr '\n' ' ')
+    fi
+    if [[ -n ${existing% } ]]; then
+        printf 'mer-shell: quickshell already running (pid(s): %s); refusing to start a second instance\n' "$existing" >&2
+        return 1
+    fi
+
+    if [[ ! -d $XDG_RUNTIME_DIR ]]; then
+        mkdir -p -- "$XDG_RUNTIME_DIR" 2>/dev/null || {
+            printf 'mer-shell: cannot create runtime dir %s\n' "$XDG_RUNTIME_DIR" >&2
+            return 1
+        }
+    fi
+
+    if ! wait_for_wayland; then
+        printf 'mer-shell: Wayland socket not found under %s after %ss (WAYLAND_DISPLAY=%s); refusing to launch\n' \
+            "$XDG_RUNTIME_DIR" "$WAIT_SECONDS" "${WAYLAND_DISPLAY:-unset}" >&2
+        return 1
+    fi
+    refresh_env
+
+    local lock_file pf
+    lock_file=$(lockfile_path)
+    pf=$(pidfile_path)
+
+    exec 9>>"$lock_file" || {
+        printf 'mer-shell: cannot open lock file %s\n' "$lock_file" >&2
+        return 1
+    }
+    if ! flock -n 9; then
+        printf 'mer-shell: already running (instance lock %s held)\n' "$lock_file" >&2
+        return 1
+    fi
+
+    # The pid stays the same across the exec below, so the pidfile
+    # written here names the quickshell process itself. The lock fd
+    # (9) is inherited across exec and held for its lifetime.
+    printf '%s\n' "$$" > "$pf" || {
+        printf 'mer-shell: cannot write pidfile %s\n' "$pf" >&2
+        return 1
+    }
+
+    printf 'mer-shell: launching %s -n -p %s (pid %s)\n' "$qs" "$SHELL_QML" "$$" >&2
+    exec "$qs" -n -p "$SHELL_QML"
+}
+
+main() {
+    local sub=${1:-start}
+    case $sub in
+        start) shift; cmd_start "$@" ;;
+        stop) shift; cmd_stop "$@" ;;
+        status) shift; cmd_status "$@" ;;
+        -h|--help|help) usage ;;
+        --dry-run) cmd_start --dry-run ;;
+        *)
+            printf 'mer-shell: unknown command: %s\n' "$sub" >&2
+            usage >&2
+            return 2
+            ;;
+    esac
+}
+
+main "$@"
+exit $?

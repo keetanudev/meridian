@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Meridian supervisor — Phase 0.
+# Meridian supervisor — Phase 0 / Phase 1a.
 #
 # One-shot (single-instance) respawn wrapper: it launches a placeholder
 # shell process and respawns it if it exits, with exponential backoff
-# 1s, 2s, 4s, 8s, 16s, capped at 30s. Phase 0 launches NO QML surface;
-# the placeholder is a plain `sleep` loop process.
+# 1s, 2s, 4s, 8s, 16s, capped at 30s. By default (Phase 0) the
+# placeholder is a plain `sleep` loop process and NO QML surface is
+# launched. With MER_SUPERVISOR_LAUNCH_SHELL=1 (Phase 1a, opt-in) it
+# launches ~/meridian/bin/mer-shell instead, with the same backoff.
 #
 # Single instance is guaranteed with flock on
 # $XDG_RUNTIME_DIR/mer-shell.lock. Log: /tmp/mer-shell.log
@@ -15,6 +17,8 @@ shopt -s execfail 2>/dev/null || true
 LOG_FILE=${MER_SHELL_LOG:-/tmp/mer-shell.log}
 WAIT_SECONDS=${MER_WAYLAND_WAIT_SECONDS:-10}
 PLACEHOLDER_SLEEP=${MER_PLACEHOLDER_SLEEP:-3600}
+LAUNCH_SHELL=${MER_SUPERVISOR_LAUNCH_SHELL:-0}
+MERIDIAN_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 usage() {
     cat <<'EOF'
@@ -31,6 +35,9 @@ Environment overrides:
   MER_WAYLAND_WAIT_SECONDS    Max seconds to wait for the Wayland socket
                               before each launch (default 10)
   MER_SHELL_LOG               Log file (default /tmp/mer-shell.log)
+  MER_SUPERVISOR_LAUNCH_SHELL Set to 1 to launch bin/mer-shell (the real
+                              Quickshell shell, Phase 1a) instead of the
+                              placeholder sleep. Default 0 (Phase 0).
 
 The lock file is $XDG_RUNTIME_DIR/mer-shell.lock and the pidfile is
 $XDG_RUNTIME_DIR/mer-supervisor.pid. A second `start` is refused.
@@ -200,6 +207,10 @@ cmd_start() {
         printf 'mer-supervisor: MER_PLACEHOLDER_SLEEP must be seconds or "infinity" (got %s)\n' "$PLACEHOLDER_SLEEP" >&2
         return 2
     }
+    if [[ $LAUNCH_SHELL == 1 && ! -x $MERIDIAN_ROOT/bin/mer-shell ]]; then
+        printf 'mer-supervisor: MER_SUPERVISOR_LAUNCH_SHELL=1 but %s/bin/mer-shell is not executable\n' "$MERIDIAN_ROOT" >&2
+        return 1
+    fi
 
     if [[ ! -d $XDG_RUNTIME_DIR ]]; then
         mkdir -p -- "$XDG_RUNTIME_DIR" 2>/dev/null || {
@@ -236,7 +247,11 @@ cmd_start() {
     trap 'cleanup_pidfile' EXIT
 
     log "starting supervisor pid=$$ lock=$lock_file log=$LOG_FILE"
-    log "placeholder: sleep $PLACEHOLDER_SLEEP (Phase 0: no QML shell)"
+    if [[ $LAUNCH_SHELL -eq 1 ]]; then
+        log "child: $MERIDIAN_ROOT/bin/mer-shell (MER_SUPERVISOR_LAUNCH_SHELL=1, Phase 1a)"
+    else
+        log "placeholder: sleep $PLACEHOLDER_SLEEP (Phase 0: no QML shell)"
+    fi
 
     local delay=1 rc=0
     while [[ $STOPPING -eq 0 ]]; do
@@ -244,10 +259,15 @@ cmd_start() {
         wait_for_wayland || break
         [[ $STOPPING -eq 1 ]] && break
 
-        log "launching placeholder shell (sleep $PLACEHOLDER_SLEEP) WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-unset} XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR HYPRLAND_INSTANCE_SIGNATURE=${HYPRLAND_INSTANCE_SIGNATURE:-unset} DBUS_SESSION_BUS_ADDRESS=${DBUS_SESSION_BUS_ADDRESS:-unset}"
-        sleep "$PLACEHOLDER_SLEEP" 9>&- >>"$LOG_FILE" 2>&1 &
+        if [[ $LAUNCH_SHELL -eq 1 ]]; then
+            log "launching meridian shell via bin/mer-shell WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-unset} XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR HYPRLAND_INSTANCE_SIGNATURE=${HYPRLAND_INSTANCE_SIGNATURE:-unset} DBUS_SESSION_BUS_ADDRESS=${DBUS_SESSION_BUS_ADDRESS:-unset}"
+            "$MERIDIAN_ROOT/bin/mer-shell" 9>&- >>"$LOG_FILE" 2>&1 &
+        else
+            log "launching placeholder shell (sleep $PLACEHOLDER_SLEEP) WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-unset} XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR HYPRLAND_INSTANCE_SIGNATURE=${HYPRLAND_INSTANCE_SIGNATURE:-unset} DBUS_SESSION_BUS_ADDRESS=${DBUS_SESSION_BUS_ADDRESS:-unset}"
+            sleep "$PLACEHOLDER_SLEEP" 9>&- >>"$LOG_FILE" 2>&1 &
+        fi
         CHILD_PID=$!
-        log "placeholder launched child_pid=$CHILD_PID"
+        log "child launched child_pid=$CHILD_PID"
 
         wait "$CHILD_PID" 2>/dev/null
         rc=$?
@@ -255,7 +275,7 @@ cmd_start() {
 
         [[ $STOPPING -eq 1 ]] && break
 
-        log "placeholder exited rc=$rc; respawn in ${delay}s (backoff 1s,2s,4s,8s,16s cap 30s)"
+        log "child exited rc=$rc; respawn in ${delay}s (backoff 1s,2s,4s,8s,16s cap 30s)"
         sleep "$delay" 9>&- &
         SLEEP_PID=$!
         wait "$SLEEP_PID" 2>/dev/null

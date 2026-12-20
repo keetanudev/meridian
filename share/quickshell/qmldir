@@ -1,0 +1,2 @@
+module Meridian
+singleton Theme 1.0 theme.qml
