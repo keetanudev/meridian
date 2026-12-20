@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Meridian CLI (`mer`) — Phase 0 scaffold.
+# Meridian CLI (`mer`) — Phase 0 scaffold + Phase 1b launcher/browser.
 #
 # Documented Phase 0 choice: unimplemented subcommands print
 # "not implemented in Phase 0" and exit 0. They never perform
-# destructive (or any live) actions.
+# destructive (or any live) actions. (doctor/rescue are real since
+# Phase 0; launcher/browser are real since Phase 1b.)
 set -u
 
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -23,6 +24,8 @@ Subcommands:
   rescue    Launch a standalone terminal fallback (kitty -> foot -> alacritty)
   idle      Idle handling (Phase 0 stub)
   default   Default settings (Phase 0 stub)
+  launcher  Launch the fuzzel app launcher (execs fuzzel)
+  browser   Open the first found browser (firefox, brave, ...)
 
 Options:
   -h, --help  Show this help
@@ -88,6 +91,112 @@ EOF
         return 0
     fi
     exec "$found" ${term_args[@]+"${term_args[@]}"}
+}
+
+# --------------------------------------------------------------- launcher
+cmd_launcher() {
+    local dry=0 arg bin="" want=${MER_FUZZEL:-fuzzel}
+    local -a pass_args=()
+    for arg in "$@"; do
+        case $arg in
+            --dry-run) dry=1 ;;
+            *) pass_args+=("$arg") ;;
+        esac
+    done
+    if [[ ${#pass_args[@]} -gt 0 && ( ${pass_args[0]} == --help || ${pass_args[0]} == -h ) ]]; then
+        cat <<'EOF'
+Usage: mer launcher [--dry-run] [fuzzel options...]
+
+Resolve fuzzel by absolute path and exec it; extra args pass through
+to fuzzel unchanged. Errors clearly (non-zero, stderr) if fuzzel is
+not installed.
+  --dry-run   Print the fuzzel command that would be exec'd, launch nothing
+  Env:        MER_FUZZEL overrides the fuzzel binary name/path
+EOF
+        return 0
+    fi
+    bin=$(command -v "$want" 2>/dev/null || true)
+    if [[ -z $bin ]]; then
+        printf 'mer launcher: fuzzel not found (looked for %s in PATH)\n' "$want" >&2
+        return 127
+    fi
+    if [[ $dry -eq 1 ]]; then
+        printf 'mer launcher: would exec %s' "$bin"
+        if [[ ${#pass_args[@]} -gt 0 ]]; then
+            printf ' %s' "${pass_args[@]}"
+        fi
+        printf '\n'
+        return 0
+    fi
+    exec "$bin" ${pass_args[@]+"${pass_args[@]}"}
+}
+
+# ---------------------------------------------------------------- browser
+cmd_browser() {
+    local dry=0 arg bin="" override="" want="" b
+    local -a url_args=()
+    for arg in "$@"; do
+        case $arg in
+            --dry-run) dry=1 ;;
+            *) url_args+=("$arg") ;;
+        esac
+    done
+    if [[ ${#url_args[@]} -gt 0 && ( ${url_args[0]} == --help || ${url_args[0]} == -h ) ]]; then
+        cat <<'EOF'
+Usage: mer browser [--dry-run] [url]
+
+Exec the first found browser, appending the URL argument if given
+(no argument: open the browser with no args). Errors clearly
+(non-zero, stderr) if no browser is found.
+
+Detection order: firefox, brave, brave-origin, brave-origin-beta,
+brave-origin-nightly, chromium, google-chrome-stable, google-chrome.
+
+Overrides (first match wins):
+  MER_BROWSER environment variable
+  ~/.config/meridian/browser   (one command name/path per first line)
+  --dry-run   Print the exact exec line, launch nothing
+EOF
+        return 0
+    fi
+
+    if [[ -n ${MER_BROWSER:-} ]]; then
+        override=$MER_BROWSER
+    elif [[ -f ${XDG_CONFIG_HOME:-${HOME:-}/.config}/meridian/browser ]]; then
+        IFS= read -r override < "${XDG_CONFIG_HOME:-${HOME:-}/.config}/meridian/browser" || override=""
+        override=$(printf '%s' "$override" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+    fi
+
+    if [[ -n $override ]]; then
+        bin=$(command -v "$override" 2>/dev/null || true)
+        if [[ -z $bin ]]; then
+            printf 'mer browser: configured browser not found: %s\n' "$override" >&2
+            return 127
+        fi
+    else
+        for b in firefox brave brave-origin brave-origin-beta \
+                 brave-origin-nightly chromium google-chrome-stable \
+                 google-chrome; do
+            want=$(command -v "$b" 2>/dev/null || true)
+            if [[ -n $want ]]; then
+                bin=$want
+                break
+            fi
+        done
+    fi
+    if [[ -z $bin ]]; then
+        printf 'mer browser: no browser found (looked for firefox, brave, brave-origin, brave-origin-beta, brave-origin-nightly, chromium, google-chrome-stable, google-chrome)\n' >&2
+        return 127
+    fi
+    if [[ $dry -eq 1 ]]; then
+        printf 'mer browser: would exec %s' "$bin"
+        if [[ ${#url_args[@]} -gt 0 ]]; then
+            printf ' %s' "${url_args[@]}"
+        fi
+        printf '\n'
+        return 0
+    fi
+    exec "$bin" ${url_args[@]+"${url_args[@]}"}
 }
 
 # ----------------------------------------------------------------- doctor
@@ -465,6 +574,14 @@ main() {
             ;;
         rescue)
             cmd_rescue "$@"
+            return $?
+            ;;
+        launcher)
+            cmd_launcher "$@"
+            return $?
+            ;;
+        browser)
+            cmd_browser "$@"
             return $?
             ;;
         update|theme|scale|lock|idle|default)
