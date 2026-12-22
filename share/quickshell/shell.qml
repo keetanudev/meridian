@@ -1,11 +1,20 @@
 import Quickshell
 import Quickshell.Wayland
+import Quickshell.Io
 import "."
 import "bar"
+import "lock"
 import QtQuick
 
 ShellRoot {
+    id: shellRoot
+
+    // Set by the IPC handler below when engage is requested before
+    // the lock Loader has activated.
+    property bool lockPending: false
+
     PanelWindow {
+        id: barWindow
         anchors.top: true
         anchors.left: true
         anchors.right: true
@@ -23,6 +32,62 @@ ShellRoot {
 
         Bar {
             anchors.fill: parent
+        }
+    }
+
+    // Phase 1c lock module: lazily activated (Loader active=false
+    // until first engage) and isolated so a lock failure cannot
+    // blank the Bar (M16). The session lock surface is only created
+    // while locked. Provisional Phase 1c IPC (OQ1 pending).
+    Loader {
+        id: lockLoader
+        active: false
+        sourceComponent: lockComponent
+
+        onLoaded: {
+            if (item) {
+                item.screenReady = barWindow.screen !== null;
+                if (shellRoot.lockPending) {
+                    shellRoot.lockPending = false;
+                    item.engage();
+                }
+            }
+        }
+    }
+
+    IpcHandler {
+        target: "meridian-lock"
+
+        function engage(): string {
+            shellRoot.lockPending = true;
+            if (!lockLoader.active)
+                lockLoader.active = true;
+            if (lockLoader.item) {
+                shellRoot.lockPending = false;
+                return lockLoader.item.engage();
+            }
+            return "pending";
+        }
+
+        function status(): string {
+            if (lockLoader.item)
+                return lockLoader.item.status();
+            return shellRoot.lockPending ? "pending" : "unlocked";
+        }
+    }
+
+    Component {
+        id: lockComponent
+
+        Lock {
+        }
+    }
+
+    Connections {
+        target: barWindow
+        function onScreenChanged() {
+            if (lockLoader.item)
+                lockLoader.item.screenReady = barWindow.screen !== null;
         }
     }
 }

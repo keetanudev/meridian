@@ -21,7 +21,10 @@ QS_DIR="$ROOT/share/quickshell"
 
 BASELINE_USED_MB=1784
 WAIVER_MB=45
-BAR_HEIGHT=28
+# Expected bar height comes from the theme token (source of truth),
+# not a hardcoded value — the scale work may change the token.
+BAR_HEIGHT=$(sed -n 's/.*property int barHeight:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$QS_DIR/theme.qml" | head -n 1)
+BAR_HEIGHT=${BAR_HEIGHT:-28}
 
 PASS_N=0
 FAIL_N=0
@@ -249,11 +252,11 @@ EOF
         gw=${dims%%,*}
         gh=${dims##*,}
         if ffmpeg -v error -i "$TMPROOT/capture.png" -f rawvideo -pix_fmt rgba "$TMPROOT/capture.raw" -y && \
-           pixel_pct=$(python3 - "$TMPROOT/capture.raw" "$gw" "$gh" "$src_h" <<'PY'
+           pixel_pct=$(python3 - "$TMPROOT/capture.raw" "$gw" "$gh" "$src_h" "$BAR_HEIGHT" <<'PY'
 import sys
-path, gw, gh, src_h = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
+path, gw, gh, src_h, bar_h = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
 data = open(path, 'rb').read()
-top_n = max(1, int(round(gh * 28 / src_h)))
+top_n = max(1, int(round(gh * bar_h / src_h)))
 near = 0
 total = gw * top_n
 for y in range(top_n):

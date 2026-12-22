@@ -80,7 +80,10 @@ for sub in update theme scale lock idle default doctor rescue; do
     out=$("$MER" "$sub" --help 2>&1) || stub_ok=0
     printf '%s\n' "$out" | grep -q "Usage: mer $sub" || stub_ok=0
 done
-for sub in update theme scale lock idle default; do
+# lock is real since Phase 1c (invoking it bare would engage a lock
+# or hyprlock), so it is excluded from the stub-invocation loop; its
+# --help is still checked above.
+for sub in update theme scale idle default; do
     out=$("$MER" "$sub" 2>&1) || stub_ok=0
     printf '%s\n' "$out" | grep -q "not implemented in Phase 0" || stub_ok=0
 done

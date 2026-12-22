@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Meridian CLI (`mer`) — Phase 0 scaffold + Phase 1b launcher/browser.
+# Meridian CLI (`mer`) — Phase 0 scaffold + Phase 1b launcher/browser
+# + Phase 1c lock.
 #
 # Documented Phase 0 choice: unimplemented subcommands print
 # "not implemented in Phase 0" and exit 0. They never perform
 # destructive (or any live) actions. (doctor/rescue are real since
-# Phase 0; launcher/browser are real since Phase 1b.)
+# Phase 0; launcher/browser since Phase 1b; lock since Phase 1c.)
 set -u
 
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -20,7 +21,7 @@ Subcommands:
   doctor    Run portable Phase 0 health checks
   theme     Theme switching (Phase 0 stub)
   scale     Display scaling (Phase 0 stub)
-  lock      Screen lock (Phase 0 stub)
+  lock      Screen lock (QML lock via shell IPC, hyprlock fallback)
   rescue    Launch a standalone terminal fallback (kitty -> foot -> alacritty)
   idle      Idle handling (Phase 0 stub)
   default   Default settings (Phase 0 stub)
@@ -197,6 +198,145 @@ EOF
         return 0
     fi
     exec "$bin" ${url_args[@]+"${url_args[@]}"}
+}
+
+# ------------------------------------------------------------------- lock
+cmd_lock() {
+    local dry=0 arg
+    for arg in "$@"; do
+        case $arg in
+            -h|--help)
+                cat <<'EOF'
+Usage: mer lock [--dry-run]
+
+Lock the session via the running Meridian shell's QML lock
+(WlSessionLock, provisional Phase 1c IPC target "meridian-lock"),
+falling back to hyprlock if the shell is not running or does not
+engage within the timeout. Never exits 0 unless a lock actually
+engaged (and has since been unlocked). Single instance via flock
+on $XDG_RUNTIME_DIR/mer-lock.lock.
+
+  --dry-run   Print the plan (flock, IPC engage, hyprlock fallback),
+              lock nothing, take no flock
+  Env:        MER_LOCK_TIMEOUT  Engage timeout in seconds (default 10)
+EOF
+                return 0
+                ;;
+            --dry-run) dry=1 ;;
+            *)
+                printf 'mer lock: unknown option: %s\n' "$arg" >&2
+                return 2
+                ;;
+        esac
+    done
+
+    local engage_timeout=${MER_LOCK_TIMEOUT:-10}
+    [[ $engage_timeout =~ ^[0-9]+$ ]] || {
+        printf 'mer lock: MER_LOCK_TIMEOUT must be a non-negative integer (got %s)\n' "$engage_timeout" >&2
+        return 2
+    }
+
+    local xdg_runtime=${XDG_RUNTIME_DIR:-/run/user/$(id -u 2>/dev/null || echo 1000)}
+    local state_dir="$xdg_runtime/meridian"
+    local lock_file="$xdg_runtime/mer-lock.lock"
+    local pid_file="$xdg_runtime/meridian-shell.pid"
+    local hyprlock_bin=""
+    hyprlock_bin=$(command -v hyprlock 2>/dev/null || true)
+
+    # Resolve the running meridian shell pid (for IPC), if any.
+    local shell_pid="" pid_raw="" pid_cmd=""
+    if [[ -f $pid_file ]]; then
+        pid_raw=$(tr -d '[:space:]' < "$pid_file" 2>/dev/null)
+        if [[ $pid_raw =~ ^[0-9]+$ ]] && kill -0 "$pid_raw" 2>/dev/null && [[ -r /proc/$pid_raw/cmdline ]]; then
+            pid_cmd=$(tr '\0' ' ' < "/proc/$pid_raw/cmdline" 2>/dev/null)
+            if [[ $pid_cmd == *quickshell* && $pid_cmd == *meridian* ]]; then
+                shell_pid=$pid_raw
+            fi
+        fi
+    fi
+
+    if [[ $dry -eq 1 ]]; then
+        printf 'mer lock: would flock %s\n' "$lock_file"
+        if [[ -n $shell_pid ]]; then
+            printf 'mer lock: would exec quickshell ipc --pid %s call meridian-lock engage (timeout %ss)\n' \
+                "$shell_pid" "$engage_timeout"
+        else
+            printf 'mer lock: no running meridian shell found (pidfile %s); would fall back\n' "$pid_file"
+        fi
+        if [[ -n $hyprlock_bin ]]; then
+            printf 'mer lock: fallback would exec %s\n' "$hyprlock_bin"
+        else
+            printf 'mer lock: fallback unavailable: hyprlock not found in PATH\n'
+        fi
+        return 0
+    fi
+
+    if ! have flock; then
+        printf 'mer lock: flock not found; cannot guarantee a single lock instance\n' >&2
+        return 1
+    fi
+    mkdir -p -- "$state_dir" 2>/dev/null || {
+        printf 'mer lock: cannot create runtime dir %s\n' "$state_dir" >&2
+        return 1
+    }
+    exec 9>>"$lock_file" || {
+        printf 'mer lock: cannot open lock file %s\n' "$lock_file" >&2
+        return 1
+    }
+    if ! flock -n 9; then
+        printf 'mer lock: already locked/locking (lock %s held)\n' "$lock_file" >&2
+        return 1
+    fi
+
+    # Try the QML lock via shell IPC first.
+    if [[ -n $shell_pid ]] && have quickshell; then
+        local ipc_out="" ipc_rc=0 deadline status=""
+        ipc_out=$(run3 quickshell ipc --pid "$shell_pid" call meridian-lock engage 2>/dev/null)
+        ipc_rc=$?
+        if [[ $ipc_rc -eq 0 ]]; then
+            deadline=$((SECONDS + engage_timeout))
+            while :; do
+                status=$(run3 quickshell ipc --pid "$shell_pid" call meridian-lock status 2>/dev/null) && ipc_rc=0 || ipc_rc=$?
+                if [[ $ipc_rc -eq 0 && $status == locked ]]; then
+                    printf 'mer lock: locked (Meridian QML lock engaged)\n'
+                    # Stay foreground (holding the flock) until the
+                    # QML lock unlocks after PAM success. Never exit
+                    # 0 on IPC loss: the session may still be locked.
+                    local lost_deadline=$((SECONDS + 60))
+                    while :; do
+                        status=$(run3 quickshell ipc --pid "$shell_pid" call meridian-lock status 2>/dev/null) && ipc_rc=0 || ipc_rc=$?
+                        if [[ $ipc_rc -eq 0 && $status == locked ]]; then
+                            lost_deadline=$((SECONDS + 60))
+                        elif [[ $ipc_rc -eq 0 ]]; then
+                            printf 'mer lock: unlocked\n'
+                            return 0
+                        elif [[ $SECONDS -ge $lost_deadline ]]; then
+                            printf 'mer lock: lost contact with shell while locked; session may still be locked (TTY rescue: see docs/phase1c.md)\n' >&2
+                            return 1
+                        fi
+                        sleep 1
+                    done
+                fi
+                [[ $status == failed ]] && break
+                [[ $SECONDS -ge $deadline ]] && break
+                sleep 0.5
+            done
+            printf 'mer lock: QML lock did not engage (status: %s)\n' "${status:-none}" >&2
+        else
+            printf 'mer lock: shell IPC engage failed (rc=%s)\n' "$ipc_rc" >&2
+        fi
+    else
+        printf 'mer lock: no running meridian shell; using hyprlock fallback\n' >&2
+    fi
+
+    # Fallback: hyprlock in the foreground (flock fd inherited).
+    # Its exit code propagates — 0 only if it locked and unlocked.
+    if [[ -z $hyprlock_bin ]]; then
+        printf 'mer lock: cannot lock: shell lock unavailable and hyprlock not found in PATH\n' >&2
+        return 127
+    fi
+    printf 'mer lock: falling back to hyprlock\n' >&2
+    exec "$hyprlock_bin"
 }
 
 # ----------------------------------------------------------------- doctor
@@ -584,7 +724,11 @@ main() {
             cmd_browser "$@"
             return $?
             ;;
-        update|theme|scale|lock|idle|default)
+        lock)
+            cmd_lock "$@"
+            return $?
+            ;;
+        update|theme|scale|idle|default)
             local a
             for a in "$@"; do
                 if [[ $a == --help || $a == -h ]]; then
