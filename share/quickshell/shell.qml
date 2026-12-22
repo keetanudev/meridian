@@ -4,6 +4,7 @@ import Quickshell.Io
 import "."
 import "bar"
 import "lock"
+import "notify"
 import QtQuick
 
 ShellRoot {
@@ -12,6 +13,10 @@ ShellRoot {
     // Set by the IPC handler below when engage is requested before
     // the lock Loader has activated.
     property bool lockPending: false
+
+    // Phase 2: notification server enabled unless MER_NO_NOTIFY=1
+    // (tests/rollback switch, see docs/phase2.md).
+    readonly property bool notifyEnabled: Quickshell.env("MER_NO_NOTIFY") !== "1"
 
     PanelWindow {
         id: barWindow
@@ -80,6 +85,23 @@ ShellRoot {
         id: lockComponent
 
         Lock {
+        }
+    }
+
+    // Phase 2 notifications: Notify (NotificationServer) created
+    // at startup so Meridian claims org.freedesktop.Notifications
+    // when it runs (unless MER_NO_NOTIFY=1). Toast UI inside stays
+    // lazy until the first notification (Notify.qml).
+    Loader {
+        id: notifyLoader
+        active: shellRoot.notifyEnabled
+        sourceComponent: notifyComponent
+    }
+
+    Component {
+        id: notifyComponent
+
+        Notify {
         }
     }
 

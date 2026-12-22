@@ -563,14 +563,24 @@ EOF
                 [[ -n $spid ]] && notif_detail="$notif_owner pid=$spid"
                 [[ -n $scomm ]] && notif_detail="$notif_detail comm=$scomm"
             fi
-            d_report OK 5 "notification name owner" \
-                "org.freedesktop.Notifications owner: $notif_detail"
+            local is_meridian=0 ocmd=""
+            if [[ $spid =~ ^[0-9]+$ && -r /proc/$spid/cmdline ]]; then
+                ocmd=$(tr '\0' ' ' < "/proc/$spid/cmdline" 2>/dev/null)
+                [[ $ocmd == *quickshell* && $ocmd == *meridian* ]] && is_meridian=1
+            fi
+            if [[ $is_meridian -eq 1 ]]; then
+                d_report OK 5 "notification name owner" \
+                    "org.freedesktop.Notifications owner: $notif_detail (Meridian)"
+            else
+                d_report WARN 5 "notification name owner" \
+                    "org.freedesktop.Notifications owner: $notif_detail (not Meridian)"
+            fi
         elif is_activatable org.freedesktop.Notifications; then
             d_report WARN 5 "notification name owner" \
-                "org.freedesktop.Notifications owner: none (activatable; no notification daemon in Phase 0)"
+                "org.freedesktop.Notifications owner: none (activatable; no notification daemon)"
         else
             d_report WARN 5 "notification name owner" \
-                "org.freedesktop.Notifications owner: none (not activatable; no notification daemon in Phase 0)"
+                "org.freedesktop.Notifications owner: none (not activatable; no notification daemon)"
         fi
     fi
 

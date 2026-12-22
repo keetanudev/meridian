@@ -174,7 +174,7 @@ Naming: namespace `mer` only; no `kox` commands.
    OK if reachable; FAIL if not
 4. portal D-Bus name org.freedesktop.portal.Desktop: OK if owned; WARN if missing
 5. notification name owner org.freedesktop.Notifications: OK if owned by Meridian;
-   WARN if owned by Mako/other; FAIL if no owner
+   WARN if owned by Mako/other; WARN if no owner
 6. lock file $XDG_RUNTIME_DIR/mer-shell.lock: OK if present; WARN if missing
 7. optional deep-lock probe $XDG_RUNTIME_DIR/mer-lock.lock: OK if acquirable;
    WARN if held
