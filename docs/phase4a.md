@@ -43,7 +43,8 @@ tests only, read-only.
 - Left-click the Wi-Fi label: open/close the panel.
 - Right-click: toggle the Wi-Fi radio.
 - In the panel: click `On/Off` for radio, `Refresh` to rescan,
-  `Connect` on a network (secured ones ask for a password inline),
+  `Connect` on a network (saved secured networks use saved credentials;
+  otherwise a password is requested inline),
   `Disconnect` on the connected one; Esc or click-away closes.
 
 ## Rollback
@@ -71,15 +72,49 @@ selectedNetwork=null, so `connectionFailed`/`connectedChanged` were
 never handled; (3) no timeout; (4) stale WifiNetwork references; (5)
 no double-submit guard; (6) NoSecrets/WifiAuthTimeout not mapped.
 
-Fix (WifiPanel.qml): security-aware connect (Open/Owe/unknown ->
-connect(); WpaPsk/Wpa2Psk/Sae -> known? connect() first : prompt;
-enterprise -> "Enterprise Wi-Fi unsupported in v0.1"), per-attempt
-one-shot 25s timeout, all ConnectionFailReason values mapped
-(NoSecrets/WifiAuthTimeout -> "Wrong password" + prompt reopened),
-SSID re-lookup before every attempt, one in-flight attempt per SSID.
+Fix (WifiPanel.qml): Open/Owe/unknown -> `connect()`; WpaPsk/Wpa2Psk/Sae
+with `known == true` -> saved-credential attempt via `connect()`;
+WpaPsk/Wpa2Psk/Sae with `known == false` -> prompt first, then
+`connectWithPsk(psk)`; Unknown -> prompt first; enterprise ->
+"Enterprise Wi-Fi unsupported in v0.1". Per-attempt one-shot 25s
+timeout, all ConnectionFailReason values mapped
+(NoSecrets/WifiAuthTimeout -> "Wrong password" for unknown networks,
+or "Saved password failed — enter password" for saved-credential
+attempts), SSID re-lookup before every attempt, one in-flight attempt
+per SSID, and a visible `Forget` action for networks with `known == true`.
 Saved-PSK overwrite: connectWithPsk writes the new PSK over the
 stored one (Quickshell behaviour), so retry with a corrected password
 works without Forget.
+
+## Polkit rule
+
+The Live rule at /etc/polkit-1/rules.d/50-meridian-network.rules is
+required for non-root NetworkManager profile creation. The canonical
+copy is in the repo at `etc/polkit-1/rules.d/50-meridian-network.rules`.
+
+Install it with:
+
+```sh
+sudo scripts/install-network-polkit.sh
+```
+
+The installer:
+- requires root,
+- installs the rule to /etc/polkit-1/rules.d/50-meridian-network.rules
+  with mode 644,
+- checks whether the invoking user is in the `network` group,
+- verifies `nmcli general permissions` reports
+  `settings.modify.system = yes`.
+
+## Saved network behavior
+
+For WpaPsk / Wpa2Psk / Sae with `known == true`, clicking Connect
+starts a saved-credential attempt via `connect()` (no password
+prompt). If that attempt fails with `NoSecrets` or `WifiAuthTimeout`,
+or times out, the panel reopens the password prompt with an error:
+`"Saved password failed — enter password"` or
+`"Connection timed out — enter password"`. Submitting a password
+then calls `connectWithPsk(psk)`, which overwrites the stored PSK.
 
 ## UNVERIFIED
 

@@ -42,6 +42,8 @@ Non-goals: replacing K.OX; X11/XWayland as primary; plugin marketplace in v0.1;
 ## 3. REPOSITORY & DISTRIBUTION
 
 Repo layout: bin/ lib/ share/quickshell/ etc/ docs/ tests/
+The polkit rule `etc/polkit-1/rules.d/50-meridian-network.rules` is required
+for non-root NetworkManager profile creation.
 
 Installer (later phase): atomic staged deploy — stage inside destination,
 mv -fTs per file, preserve live-only state, clean staging on failure.
@@ -182,6 +184,10 @@ Naming: namespace `mer` only; no `kox` commands.
 9. rescue bind presence: OK if present; WARN if missing
 10. stale preview detection under $XDG_RUNTIME_DIR/meridian/: OK if none;
     WARN if stale (Phase 0: do not delete unless --clear-preview)
+11. polkit rule /etc/polkit-1/rules.d/50-meridian-network.rules: OK if present;
+    WARN if missing (suggest scripts/install-network-polkit.sh)
+12. network group: OK if current user is in network group; WARN otherwise
+13. nmcli general permissions settings.modify.system: OK if yes; WARN otherwise
 
 Exit code: 0 if no FAIL, non-zero if any FAIL. WARN does not fail.
 Must work with no Hyprland session (live probes WARN/skip; init + CLI checks run).

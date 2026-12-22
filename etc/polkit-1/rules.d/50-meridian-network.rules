@@ -1,0 +1,12 @@
+// Allow users in the 'network' group to manage NetworkManager connections
+// (needed for Quickshell/Meridian Wi-Fi panel to create/activate profiles).
+polkit.addRule(function(action, subject) {
+    if ((action.id == "org.freedesktop.NetworkManager.settings.modify.system" ||
+         action.id == "org.freedesktop.NetworkManager.settings.modify.own" ||
+         action.id == "org.freedesktop.NetworkManager.network-control" ||
+         action.id == "org.freedesktop.NetworkManager.wifi.scan" ||
+         action.id == "org.freedesktop.NetworkManager.enable-disable-wifi") &&
+        subject.isInGroup("network")) {
+        return polkit.Result.YES;
+    }
+});

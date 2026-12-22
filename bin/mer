@@ -361,7 +361,8 @@ cmd_doctor() {
 Usage: mer doctor [--clear-preview] [--help]
 
 Run the Phase 0 portable checks (init, Wayland, D-Bus, portal,
-notifications, supervisor lock/PID, rescue bind, stale previews).
+notifications, supervisor lock/PID, rescue bind, stale previews,
+polkit rule, network group, nmcli settings.modify.system).
 Each check prints OK, WARN, or FAIL with a one-line reason.
 Exit status is non-zero only if at least one check FAILs.
 
@@ -696,6 +697,36 @@ EOF
         else
             d_report OK 10 "stale preview detection" "preview directory $preview_dir is empty"
         fi
+    fi
+
+    # 11. polkit rule ----------------------------------------------------
+    local polkit_rule="/etc/polkit-1/rules.d/50-meridian-network.rules"
+    if [[ -f $polkit_rule ]]; then
+        d_report OK 11 "polkit rule" "present at $polkit_rule"
+    else
+        d_report WARN 11 "polkit rule" \
+            "missing at $polkit_rule (suggest scripts/install-network-polkit.sh)"
+    fi
+
+    # 12. network group ---------------------------------------------------
+    local net_group_ok=0
+    if id -nG | tr ' ' '\n' | grep -qx network; then
+        net_group_ok=1
+    fi
+    if [[ $net_group_ok -eq 1 ]]; then
+        d_report OK 12 "network group" "user is in network group"
+    else
+        d_report WARN 12 "network group" "user is not in network group"
+    fi
+
+    # 13. nmcli settings.modify.system -----------------------------------
+    local perm=""
+    perm=$(nmcli general permissions 2>/dev/null | awk '$1=="org.freedesktop.NetworkManager.settings.modify.system" {print $2}')
+    if [[ "$perm" == "yes" ]]; then
+        d_report OK 13 "nmcli settings.modify.system" "yes"
+    else
+        d_report WARN 13 "nmcli settings.modify.system" \
+            "got ${perm:-missing}, expected yes"
     fi
 
     printf 'mer doctor: %d FAIL, %d WARN\n' "$DOCTOR_FAILS" "$DOCTOR_WARNS"

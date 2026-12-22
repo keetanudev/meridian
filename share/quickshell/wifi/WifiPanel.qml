@@ -32,6 +32,7 @@ PanelWindow {
     property string errorText: ""
     property string connectingSsid: ""
     property var attemptNetwork: null
+    property bool savedAttempt: false
     // One-shot per-attempt timeout (no polling). Overridable for tests.
     property int attemptTimeoutMs: 25000
 
@@ -89,30 +90,31 @@ PanelWindow {
         }
         errorText = "";
         var net = findNetwork(network.name) || network;
+        if (net.security === WifiSecurityType.Unknown)
+            console.log("wifi-panel: Unknown security for " + net.name + " (prompt-first)");
         if (isEnterprise(net.security)) {
             errorText = "Enterprise Wi-Fi unsupported in v0.1";
             return;
         }
-        if (needsPsk(net.security)) {
+        if (needsPsk(net.security) || net.security === WifiSecurityType.Unknown) {
             selectedNetwork = net;
-            if (net.known) {
-                // Try saved credentials first; NoSecrets/timeout
-                // reopens the password prompt.
-                startAttempt(net, "");
+            if (needsPsk(net.security) && net.known) {
+                startAttempt(net, "", true);
             } else {
                 passwordInput.forceActiveFocus();
             }
             return;
         }
-        // Open, Owe, or unknown security: no PSK conversation.
+        // Open, Owe, or other non-PSK, non-Unknown security: no PSK conversation.
         selectedNetwork = null;
-        startAttempt(net, "");
+        startAttempt(net, "", false);
     }
 
-    function startAttempt(net, psk) {
+    function startAttempt(net, psk, isSaved) {
         attemptNetwork = net;
         connectingSsid = net.name;
         connecting = true;
+        root.savedAttempt = isSaved;
         attemptTimer.restart();
         if (psk !== "") {
             connectPskCalls++;
@@ -136,22 +138,24 @@ PanelWindow {
         if (pw === "")
             return;
         passwordInput.text = "";
-        startAttempt(net, pw);
+        startAttempt(net, pw, false);
     }
 
     function finishAttempt(success, message) {
         attemptTimer.stop();
         var failedName = attemptNetwork ? attemptNetwork.name : connectingSsid;
+        var attemptedNetwork = attemptNetwork;
         connecting = false;
         connectingSsid = "";
         attemptNetwork = null;
+        root.savedAttempt = false;
         if (success) {
             errorText = "";
             selectedNetwork = null;
         } else {
             errorText = message;
             // Reopen the prompt for a retry on the same SSID.
-            selectedNetwork = findNetwork(failedName) || selectedNetwork;
+            selectedNetwork = findNetwork(failedName) || attemptedNetwork || null;
             if (selectedNetwork)
                 passwordInput.forceActiveFocus();
         }
@@ -170,7 +174,7 @@ PanelWindow {
         repeat: false
         onTriggered: {
             if (root.connecting)
-                root.finishAttempt(false, "Connection timed out");
+                root.finishAttempt(false, root.savedAttempt ? "Connection timed out — enter password" : "Connection timed out");
         }
     }
 
@@ -181,19 +185,12 @@ PanelWindow {
             if (!root.connecting)
                 return;
             var msg;
-            switch (reason) {
-            case ConnectionFailReason.NoSecrets:
-            case ConnectionFailReason.WifiAuthTimeout:
+            if (root.savedAttempt && (reason === ConnectionFailReason.NoSecrets || reason === ConnectionFailReason.WifiAuthTimeout)) {
+                msg = "Saved password failed — enter password";
+            } else if (reason === ConnectionFailReason.NoSecrets || reason === ConnectionFailReason.WifiAuthTimeout) {
                 msg = "Wrong password";
-                break;
-            case ConnectionFailReason.WifiClientFailed:
-            case ConnectionFailReason.WifiClientDisconnected:
-            case ConnectionFailReason.WifiNetworkLost:
+            } else {
                 msg = "Connection failed (" + ConnectionFailReason.toString(reason) + ")";
-                break;
-            default:
-                msg = "Connection failed (" + ConnectionFailReason.toString(reason) + ")";
-                break;
             }
             console.log("wifi-panel: connection failed reason=" + ConnectionFailReason.toString(reason));
             root.finishAttempt(false, msg);
@@ -332,6 +329,18 @@ PanelWindow {
                             onClicked: root.activateNetwork(modelData)
                         }
                     }
+
+                    Text {
+                        visible: modelData.known
+                        text: "Forget"
+                        color: Theme.mutedColor
+                        font.family: "JetBrainsMono Nerd Font,Adwaita Mono,monospace"
+                        font.pixelSize: Theme.fontSize
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: modelData.forget()
+                        }
+                    }
                 }
             }
 
@@ -404,7 +413,7 @@ PanelWindow {
 
             Text {
                 visible: root.connecting
-                text: "Connecting..."
+                text: root.savedAttempt ? "Connecting with saved password..." : "Connecting..."
                 color: Theme.mutedColor
                 font.family: "JetBrainsMono Nerd Font,Adwaita Mono,monospace"
                 font.pixelSize: Theme.fontSize

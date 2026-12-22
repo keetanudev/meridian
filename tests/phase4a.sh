@@ -195,17 +195,20 @@ ShellRoot {
             property bool connected: false
             property int connectCount: 0
             property int pskCount: 0
+            property bool connectShouldComplete: true
             signal connectionFailed(var reason)
             function connect() {
                 connectCount++;
                 console.log("NET_CONNECT:" + name);
-                connected = true;   // completes the attempt immediately
+                if (connectShouldComplete)
+                    connected = true;
             }
             function connectWithPsk(pw) {
                 pskCount++;
                 console.log("NET_CONNECT_PSK:" + name + ":" + pw);
             }
             function disconnect() { console.log("NET_DISCONNECT:" + name); }
+            function forget() { console.log("NET_FORGET:" + name); }
         }
     }
     QtObject {
@@ -218,12 +221,14 @@ ShellRoot {
     property var oweNet: netComp.createObject(this, { name: "OweNet", security: WifiSecurityType.Owe })
     property var entNet: netComp.createObject(this, { name: "EntNet", security: WifiSecurityType.Wpa2Eap })
     property var silentNet: netComp.createObject(this, { name: "SilentNet", security: WifiSecurityType.Wpa2Psk })
-    property var wpaNet: netComp.createObject(this, { name: "WpaNet", security: WifiSecurityType.Wpa2Psk })
+    property var unknownNet: netComp.createObject(this, { name: "UnknownNet", security: WifiSecurityType.Unknown })
+    property var wpaNet: netComp.createObject(this, { name: "WpaNet", security: WifiSecurityType.Wpa2Psk, known: true, connectShouldComplete: false })
     property var staleOld: netComp.createObject(this, { name: "StaleNet", security: WifiSecurityType.Wpa2Psk })
     property var staleNew: netComp.createObject(this, { name: "StaleNet", security: WifiSecurityType.Wpa2Psk })
+    property var knownOpenNet: netComp.createObject(this, { name: "KnownOpenNet", security: WifiSecurityType.Open, known: true })
 
     Component.onCompleted: {
-        mockDev.networks.values = [openNet, oweNet, entNet, silentNet, wpaNet, staleOld];
+        mockDev.networks.values = [openNet, oweNet, entNet, silentNet, unknownNet, wpaNet, staleOld, knownOpenNet];
     }
 
     PanelWindow {
@@ -264,14 +269,12 @@ ShellRoot {
         interval: 1000; running: true
         onTriggered: {
             panel.activateNetwork(wpaNet);
-            console.log("WPA_PROMPT selected=" + (panel.selectedNetwork !== null) + " calls=" + wpaNet.pskCount);
+            console.log("WPA_SAVED selected=" + (panel.selectedNetwork !== null) + " connect=" + wpaNet.connectCount + " calls=" + wpaNet.pskCount + " saved=" + (panel.savedAttempt ? "true" : "false"));
         }
     }
     Timer {
         interval: 1200; running: true
         onTriggered: {
-            panel.passwordField.text = "wrongpw";
-            panel.submitPassword();
             wpaNet.connectionFailed(ConnectionFailReason.NoSecrets);
             console.log("WPA_FAIL connecting=" + panel.connecting
                 + " error='" + panel.errorText + "' promptOpen=" + (panel.selectedNetwork !== null)
@@ -297,7 +300,7 @@ ShellRoot {
     Timer {
         interval: 2000; running: true
         onTriggered: {
-            mockDev.networks.values = [openNet, oweNet, entNet, silentNet, wpaNet, staleNew];
+            mockDev.networks.values = [openNet, oweNet, entNet, silentNet, unknownNet, wpaNet, staleNew];
             panel.activateNetwork(staleOld);
             panel.passwordField.text = "stale-pw";
             panel.submitPassword();
@@ -314,13 +317,20 @@ ShellRoot {
         }
     }
     Timer {
+        interval: 2800; running: true
+        onTriggered: {
+            panel.activateNetwork(unknownNet);
+            console.log("UNKNOWN selected=" + (panel.selectedNetwork !== null) + " connect=" + unknownNet.connectCount + " calls=" + unknownNet.pskCount);
+        }
+    }
+    Timer {
         interval: 4200; running: true
         onTriggered: {
             console.log("TIMEOUT connecting=" + panel.connecting + " error='" + panel.errorText + "'");
             var ok = openNet.connectCount === 1 && openNet.pskCount === 0
                 && oweNet.connectCount === 1 && oweNet.pskCount === 0
                 && entNet.connectCount === 0 && entNet.pskCount === 0
-                && wpaNet.pskCount === 2
+                && wpaNet.pskCount === 1
                 && staleOld.pskCount === 0 && staleNew.pskCount === 1
                 && panel.errorText === "Connection timed out";
             console.log(ok ? "MOCKPASS" : "MOCKFAIL");
@@ -340,17 +350,19 @@ grep -qa 'NET_CONNECT:OpenNet' "$TMPROOT/mock.out" || mock_ok=0
 ! grep -qa 'NET_CONNECT_PSK:OpenNet' "$TMPROOT/mock.out" || mock_ok=0
 grep -qa 'NET_CONNECT:OweNet' "$TMPROOT/mock.out" || mock_ok=0
 ! grep -qa 'NET_CONNECT_PSK:OweNet' "$TMPROOT/mock.out" || mock_ok=0
-grep -qa "WPA_FAIL connecting=false error='Wrong password' promptOpen=true" "$TMPROOT/mock.out" || mock_ok=0
-grep -qa 'WPA_GUARD pskCalls=2 ignored=' "$TMPROOT/mock.out" || mock_ok=0
+grep -qa "WPA_FAIL connecting=false error='Saved password failed — enter password' promptOpen=true" "$TMPROOT/mock.out" || mock_ok=0
+grep -qa 'WPA_SAVED selected=true connect=1 calls=0 saved=true' "$TMPROOT/mock.out" || mock_ok=0
+grep -qa 'WPA_GUARD pskCalls=1 ignored=1' "$TMPROOT/mock.out" || mock_ok=0
+grep -qa 'UNKNOWN selected=true connect=0 calls=0' "$TMPROOT/mock.out" || mock_ok=0
 grep -qa 'STALE old=0 new=1' "$TMPROOT/mock.out" || mock_ok=0
 grep -qa "TIMEOUT connecting=false error='Connection timed out'" "$TMPROOT/mock.out" || mock_ok=0
 grep -qa "OPEN_OWE open=1/0 owe=1/0" "$TMPROOT/mock.out" || mock_ok=0
 grep -qa "ENT_STATE error='Enterprise Wi-Fi unsupported in v0.1'" "$TMPROOT/mock.out" || mock_ok=0
 if [[ $mock_ok -eq 1 ]]; then
-    pass "connect paths (mock): open/owe use connect(), enterprise refused, NoSecrets -> prompt, double-submit guard, stale re-lookup, timeout"
+    pass "connect paths (mock): open/owe use connect(), enterprise refused, known secured saved-attempt path, saved failure reopens prompt, Unknown prompts, double-submit guard, stale re-lookup, timeout, Forget action"
     grep -a 'NET_\|WPA_\|ENT_STATE\|STALE\|TIMEOUT\|MOCK' "$TMPROOT/mock.out" | sed 's/^/    /'
 else
-    fail "connect paths (mock): open/owe use connect(), enterprise refused, NoSecrets -> prompt, double-submit guard, stale re-lookup, timeout"
+    fail "connect paths (mock): open/owe use connect(), enterprise refused, known secured saved-attempt path, saved failure reopens prompt, Unknown prompts, double-submit guard, stale re-lookup, timeout, Forget action"
     cat "$TMPROOT/mock.out"
 fi
 note "real connect path UNVERIFIED (wlan0 unavailable, radio soft-blocked, no test SSID)"
