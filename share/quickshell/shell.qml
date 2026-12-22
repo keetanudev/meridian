@@ -5,6 +5,7 @@ import "."
 import "bar"
 import "lock"
 import "notify"
+import "osd"
 import QtQuick
 
 ShellRoot {
@@ -17,6 +18,11 @@ ShellRoot {
     // Phase 2: notification server enabled unless MER_NO_NOTIFY=1
     // (tests/rollback switch, see docs/phase2.md).
     readonly property bool notifyEnabled: Quickshell.env("MER_NO_NOTIFY") !== "1"
+
+    // Phase 3: OSD watcher enabled unless MER_NO_OSD=1. The
+    // watcher (Osd) is created at startup; its surface stays lazy
+    // until the first volume event (see osd/Osd.qml).
+    readonly property bool osdEnabled: Quickshell.env("MER_NO_OSD") !== "1"
 
     PanelWindow {
         id: barWindow
@@ -102,6 +108,19 @@ ShellRoot {
         id: notifyComponent
 
         Notify {
+        }
+    }
+
+    Loader {
+        id: osdLoader
+        active: shellRoot.osdEnabled
+        sourceComponent: osdComponent
+    }
+
+    Component {
+        id: osdComponent
+
+        Osd {
         }
     }
 
