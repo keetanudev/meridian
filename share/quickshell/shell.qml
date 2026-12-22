@@ -6,6 +6,7 @@ import "bar"
 import "lock"
 import "notify"
 import "osd"
+import "wifi"
 import QtQuick
 
 ShellRoot {
@@ -23,6 +24,10 @@ ShellRoot {
     // watcher (Osd) is created at startup; its surface stays lazy
     // until the first volume event (see osd/Osd.qml).
     readonly property bool osdEnabled: Quickshell.env("MER_NO_OSD") !== "1"
+
+    // Phase 4a: Wi-Fi watcher eager (bar state), panel lazy.
+    // MER_NO_WIFI_PANEL=1 disables both for tests/rollback.
+    readonly property bool wifiEnabledModule: Quickshell.env("MER_NO_WIFI_PANEL") !== "1"
 
     PanelWindow {
         id: barWindow
@@ -42,7 +47,10 @@ ShellRoot {
         WlrLayershell.namespace: "meridian-bar"
 
         Bar {
+            id: barItem
             anchors.fill: parent
+            wifiText: wifiLoader.item ? wifiLoader.item.stateText : "n/a"
+            wifiConnected: wifiLoader.item ? wifiLoader.item.connected : false
         }
     }
 
@@ -121,6 +129,33 @@ ShellRoot {
         id: osdComponent
 
         Osd {
+        }
+    }
+
+    Loader {
+        id: wifiLoader
+        active: shellRoot.wifiEnabledModule
+        sourceComponent: wifiComponent
+    }
+
+    Component {
+        id: wifiComponent
+
+        Wifi {
+        }
+    }
+
+    Connections {
+        target: barItem
+
+        function onWifiClicked() {
+            if (wifiLoader.item)
+                wifiLoader.item.togglePanel();
+        }
+
+        function onWifiRightClicked() {
+            if (wifiLoader.item)
+                wifiLoader.item.toggleRadio();
         }
     }
 

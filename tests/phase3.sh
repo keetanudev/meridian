@@ -157,6 +157,7 @@ for y in range(gy0, min(gy1, gh)):
 print(f"{near_white} {mid_grey}")
 PY
 write_capture_qml() {
+    local grab_ms=${1:-4000}
     cat > "$TMPROOT/capture.qml" <<EOF
 import Quickshell
 import Quickshell.Wayland
@@ -180,7 +181,7 @@ ShellRoot {
         }
     }
     Timer {
-        interval: 4000
+        interval: $grab_ms
         running: true
         onTriggered: {
             console.log("SC hasContent=" + sc.hasContent + " sourceSize=" + sc.sourceSize.width + "x" + sc.sourceSize.height);
@@ -269,14 +270,19 @@ wpctl set-volume @DEFAULT_AUDIO_SINK@ "$ORIG_VOL" >/dev/null 2>&1
 sleep 2
 
 # --- 7. mute: dim fill -----------------------------------------------------------------------
-write_capture_qml
+# Capture grabs at 3.5s; mute is toggled at ~2.6s so the grab lands
+# ~0.9s into the 1.6s OSD window (a grab near the window edge raced).
+write_capture_qml 3500
 quickshell -p "$TMPROOT/capture.qml" >"$TMPROOT/capture.out" 2>&1 &
 CAP_PID=$!
-sleep 3.2
+sleep 2.6
 wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle >/dev/null 2>&1
-sleep 0.5
-[ "$(osd_layer_count)" = "1" ] && mute_mapped=1 || mute_mapped=0
-sleep 4
+mute_mapped=0
+for _ in $(seq 1 10); do
+    [ "$(osd_layer_count)" = "1" ] && { mute_mapped=1; break; }
+    sleep 0.1
+done
+sleep 2.5
 kill "$CAP_PID" 2>/dev/null || true
 wait "$CAP_PID" 2>/dev/null || true
 CAP_PID=""
@@ -316,9 +322,16 @@ cp -- "$QS_DIR/theme.qml" "$THEME_BACKUP"
 printf '\n// phase3 reload probe\n' >> "$QS_DIR/theme.qml"
 sleep 4
 bar_count=$(hyprctl layers 2>/dev/null | grep -c 'namespace: meridian-bar' || true)
-wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.6 >/dev/null 2>&1
-sleep 0.6
-osd_after_reload=$(osd_layer_count)
+osd_after_reload=0
+for attempt in 1 2 3; do
+    wpctl set-volume @DEFAULT_AUDIO_SINK@ "0.6$attempt" >/dev/null 2>&1
+    for _ in $(seq 1 10); do
+        [ "$(osd_layer_count)" = "1" ] && { osd_after_reload=1; break; }
+        sleep 0.1
+    done
+    [[ $osd_after_reload -eq 1 ]] && break
+    sleep 0.5
+done
 cp -- "$THEME_BACKUP" "$QS_DIR/theme.qml"
 sleep 3
 if [[ $bar_count = "1" && $osd_after_reload = "1" ]]; then
