@@ -1,0 +1,10 @@
+# Meridian lock PAM service (Phase 1c, dev mode).
+# User-owned PAM config: Quickshell PamContext reads this file from
+# configDirectory (share/quickshell/lock/pam in dev; deployed later
+# to ~/.config/meridian/pam/meridian). Never installed to /etc/pam.d
+# by Phase 1c.
+auth sufficient pam_unix.so try_first_pass likeauth nullok nodelay
+auth required pam_deny.so
+account required pam_unix.so
+password required pam_unix.so nullok sha512 shadow
+session required pam_unix.so
