@@ -15,6 +15,13 @@ Rectangle {
     id: root
     color: Theme.surfaceColor
 
+    // Phase 4a: real Wi-Fi state bound from shell.qml (Wifi module).
+    property string wifiText: "WiFi"
+    property bool wifiConnected: false
+
+    signal wifiClicked()
+    signal wifiRightClicked()
+
     // Accent hairline along the bottom edge of the bar.
     Rectangle {
         anchors.left: parent.left
@@ -184,8 +191,9 @@ Rectangle {
     }
 
     // ----------------------------------------------------------- right
-    // Placeholders only in Phase 1a: wifi / bluetooth / pulseaudio /
-    // battery / power. Text labels (no Nerd Font icons yet).
+    // Wi-Fi is real since Phase 4a (bound state, click opens the
+    // panel, right-click toggles the radio). BT/VOL/BAT/PWR remain
+    // text placeholders. No Nerd Font icons yet.
     Loader {
         id: rightLoader
         anchors.right: parent.right
@@ -201,8 +209,29 @@ Rectangle {
         Row {
             spacing: 14
 
+            Text {
+                width: 90
+                text: root.wifiText
+                color: root.wifiConnected ? Theme.textColor : Theme.mutedColor
+                font.family: "JetBrainsMono Nerd Font,Adwaita Mono,monospace"
+                font.pixelSize: Theme.fontSize
+                font.bold: root.wifiConnected
+                elide: Text.ElideRight
+
+                MouseArea {
+                    anchors.fill: parent
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    onClicked: function (mouse) {
+                        if (mouse.button === Qt.RightButton)
+                            root.wifiRightClicked();
+                        else
+                            root.wifiClicked();
+                    }
+                }
+            }
+
             Repeater {
-                model: ["WiFi", "BT", "VOL", "BAT", "PWR"]
+                model: ["BT", "VOL", "BAT", "PWR"]
 
                 delegate: Text {
                     required property var modelData
