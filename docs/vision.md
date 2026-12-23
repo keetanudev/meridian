@@ -41,9 +41,10 @@ Non-goals: replacing K.OX; X11/XWayland as primary; plugin marketplace in v0.1;
 
 ## 3. REPOSITORY & DISTRIBUTION
 
-Repo layout: bin/ lib/ share/quickshell/ etc/ docs/ tests/
+Repo layout: bin/ lib/ scripts/ share/quickshell/ etc/ docs/ tests/
 The polkit rule `etc/polkit-1/rules.d/50-meridian-network.rules` is required
-for non-root NetworkManager profile creation.
+for non-root NetworkManager profile creation; install it idempotently with
+`sudo scripts/install-network-polkit.sh`.
 
 Installer (later phase): atomic staged deploy — stage inside destination,
 mv -fTs per file, preserve live-only state, clean staging on failure.

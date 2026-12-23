@@ -1,2 +1,10 @@
 module Meridian
 singleton Theme 1.0 theme.qml
+Icon 1.0 components/Icon.qml
+SectionTitle 1.0 components/SectionTitle.qml
+Divider 1.0 components/Divider.qml
+PanelRow 1.0 components/PanelRow.qml
+PillButton 1.0 components/PillButton.qml
+Switch 1.0 components/Switch.qml
+TextInputField 1.0 components/TextInputField.qml
+PanelCard 1.0 components/PanelCard.qml

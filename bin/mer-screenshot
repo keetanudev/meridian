@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Meridian interactive screenshot.
+# Region-select (slurp), capture (grim), save to ~/Pictures/Screenshots,
+# copy to clipboard (wl-copy), and notify.
+set -euo pipefail
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+for cmd in grim slurp wl-copy; do
+    if ! have "$cmd"; then
+        printf 'mer-screenshot: missing dependency: %s\n' "$cmd" >&2
+        exit 1
+    fi
+done
+
+dir="${XDG_PICTURES_DIR:-$HOME/Pictures}/Screenshots"
+mkdir -p "$dir"
+file="$dir/screenshot-$(date +%Y%m%d-%H%M%S).png"
+
+mode="${1:-region}"
+case "$mode" in
+    region)
+        geom=$(slurp) || exit 0
+        grim -g "$geom" "$file"
+        ;;
+    fullscreen)
+        grim "$file"
+        ;;
+    *)
+        printf 'usage: mer-screenshot [region|fullscreen]\n' >&2
+        exit 2
+        ;;
+esac
+
+wl-copy < "$file"
+
+if have notify-send; then
+    notify-send -a Meridian -i "$file" "Screenshot saved" "$(basename "$file")" >/dev/null 2>&1 || true
+fi
+
+printf '%s\n' "$file"

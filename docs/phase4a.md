@@ -72,25 +72,31 @@ selectedNetwork=null, so `connectionFailed`/`connectedChanged` were
 never handled; (3) no timeout; (4) stale WifiNetwork references; (5)
 no double-submit guard; (6) NoSecrets/WifiAuthTimeout not mapped.
 
-Fix (WifiPanel.qml): Open/Owe/unknown -> `connect()`; WpaPsk/Wpa2Psk/Sae
+Fix (WifiPanel.qml): Open/Owe -> `connect()`; WpaPsk/Wpa2Psk/Sae
 with `known == true` -> saved-credential attempt via `connect()`;
 WpaPsk/Wpa2Psk/Sae with `known == false` -> prompt first, then
 `connectWithPsk(psk)`; Unknown -> prompt first; enterprise ->
 "Enterprise Wi-Fi unsupported in v0.1". Per-attempt one-shot 25s
 timeout, all ConnectionFailReason values mapped
-(NoSecrets/WifiAuthTimeout -> "Wrong password" for unknown networks,
+(NoSecrets/WifiAuthTimeout -> "Wrong password" for entered passwords,
 or "Saved password failed — enter password" for saved-credential
-attempts), SSID re-lookup before every attempt, one in-flight attempt
-per SSID, and a visible `Forget` action for networks with `known == true`.
+attempts; saved timeout -> "Connection timed out — enter password"),
+SSID re-lookup before every attempt, one in-flight attempt per SSID,
+and a visible `Forget` action for networks with `known == true`.
 Saved-PSK overwrite: connectWithPsk writes the new PSK over the
 stored one (Quickshell behaviour), so retry with a corrected password
 works without Forget.
 
 ## Polkit rule
 
-The Live rule at /etc/polkit-1/rules.d/50-meridian-network.rules is
-required for non-root NetworkManager profile creation. The canonical
-copy is in the repo at `etc/polkit-1/rules.d/50-meridian-network.rules`.
+Creating or activating NetworkManager profiles as a non-root user
+requires polkit authorization for
+`org.freedesktop.NetworkManager.settings.modify.system` and related
+NetworkManager actions. Without a rule granting those actions, the
+Wi-Fi panel cannot create/modify system profiles even when the user
+is in the `network` group. The canonical rule is in the repo at
+`etc/polkit-1/rules.d/50-meridian-network.rules`; it allows
+NetworkManager management actions for members of group `network`.
 
 Install it with:
 
@@ -98,32 +104,59 @@ Install it with:
 sudo scripts/install-network-polkit.sh
 ```
 
-The installer:
-- requires root,
-- installs the rule to /etc/polkit-1/rules.d/50-meridian-network.rules
-  with mode 644,
-- checks whether the invoking user is in the `network` group,
-- verifies `nmcli general permissions` reports
-  `settings.modify.system = yes`.
+The installer requires root, is idempotent, installs the rule to
+`/etc/polkit-1/rules.d/50-meridian-network.rules` with mode 644
+(root:root), and does not restart polkitd (D-Bus activated). It warns
+if the invoking user (via `SUDO_USER`) is not in the `network` group
+and never modifies groups. It verifies the invoking user's permission
+via `nmcli general permissions`.
+
+Verify manually:
+
+```sh
+nmcli general permissions | grep -E 'settings.modify.system|network-control'
+id -nG | tr ' ' '\n' | grep -x network
+```
+
+Both should show `settings.modify.system = yes` and the `network`
+group membership. If not in the group:
+`sudo usermod -aG network <user>` then log out/in. Note that
+`/etc/polkit-1/rules.d` is `root:polkitd` mode 750 on this box, so a
+non-root `mer doctor` cannot stat the file directly; it reports OK
+when `settings.modify.system=yes` while the rule directory is not
+readable.
 
 ## Saved network behavior
 
 For WpaPsk / Wpa2Psk / Sae with `known == true`, clicking Connect
-starts a saved-credential attempt via `connect()` (no password
-prompt). If that attempt fails with `NoSecrets` or `WifiAuthTimeout`,
-or times out, the panel reopens the password prompt with an error:
-`"Saved password failed — enter password"` or
-`"Connection timed out — enter password"`. Submitting a password
-then calls `connectWithPsk(psk)`, which overwrites the stored PSK.
+sets `selectedNetwork` and starts a saved-credential attempt via
+`connect()` (no password is sent, and the password field is not
+focused). The panel shows `Connecting with saved password...`.
+If that attempt fails with `NoSecrets` or `WifiAuthTimeout`, the
+panel reopens the password prompt with
+`"Saved password failed — enter password"`. If it times out (25 s),
+the prompt reopens with `"Connection timed out — enter password"`.
+Submitting a password then calls `connectWithPsk(psk)`, which
+overwrites the stored PSK (no Forget required). For secured networks
+with `known == false` and for `Unknown` security, the panel prompts
+first; `Unknown` is never treated as Open. Enterprise security is
+refused with `"Enterprise Wi-Fi unsupported in v0.1"`. The `Forget`
+action stays visible for known networks and calls `forget()`.
+
+Probe on this build: Quickshell reports `Ved's OnePlus`
+(WPA2/WPA3 mixed) as `securityRaw=1` / `WifiSecurityType.toString` =
+`WPA3` (i.e. `Sae`), `known=true`, so the saved-credentials path
+applies (not `Unknown`).
 
 ## UNVERIFIED
 
-- Real connect / wrong-password against NetworkManager (wlan0 was
-  unavailable, radio soft-blocked during the work, and no test SSID
-  was usable): the connect path is mock-tested only
-  (`MOCK_CONNECT_ATTEMPT:1 pw=wrongpw` → error shown, responsive →
-  retry `pw=correct` → connected). Human steps below cover the real
-  path.
+- Real saved-network connect / wrong-saved-password against
+  NetworkManager was not exercised during tests (R6: live Wi-Fi
+  connection left untouched; no disposable test SSID). The mock
+  harness verifies `connect()` with no PSK for known networks,
+  NoSecrets/WifiAuthTimeout/timeout prompting, retry via
+  `connectWithPsk()`, double-submit guard, stale re-lookup, and
+  unknown/enterprise behavior. Human steps cover the real path.
 - Panel visual details on screen (pixel-level only via layer
   presence/geometry, no screenshot tool installed).
 - Esc key handling with real keyboard focus (Shortcut wired;

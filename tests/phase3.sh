@@ -150,7 +150,7 @@ for y in range(gy0, min(gy1, gh)):
     for x in range(gx0, min(gx1, gw)):
         i = (y * gw + x) * 4
         r, g, b = data[i], data[i+1], data[i+2]
-        if r > 200 and g > 200 and b > 200:
+        if r + g + b > 450:
             near_white += 1
         elif 70 <= (r + g + b) // 3 <= 170:
             mid_grey += 1
@@ -282,7 +282,12 @@ for _ in $(seq 1 10); do
     [ "$(osd_layer_count)" = "1" ] && { mute_mapped=1; break; }
     sleep 0.1
 done
-sleep 2.5
+# Re-trigger the show (hide timer resets) so the fixed-time grab
+# frame is fresh rather than a pre-OSD screencopy frame.
+cur_vol=$(sink_vol)
+alt_vol=$(awk -v v="${cur_vol:-0.5}" 'BEGIN { printf "%.2f", (v > 0.5) ? 0.48 : 0.52 }')
+wpctl set-volume @DEFAULT_AUDIO_SINK@ "$alt_vol" >/dev/null 2>&1
+sleep 1.2
 kill "$CAP_PID" 2>/dev/null || true
 wait "$CAP_PID" 2>/dev/null || true
 CAP_PID=""

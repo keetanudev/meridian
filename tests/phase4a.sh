@@ -2,9 +2,8 @@
 # Meridian Phase 4a smoke test (Wi-Fi bar module + dropdown panel).
 #
 # Read-only against the live network: no connect/disconnect/radio
-# change is made (wlan0 is unavailable and the radio is soft-blocked
-# on this box). Connect/wrong-password paths are exercised with a
-# mock harness, not real NetworkManager.
+# change is made. Connect/wrong-password paths are exercised with a
+# mock harness, not real NetworkManager (no disposable test SSID).
 set -u
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -223,12 +222,15 @@ ShellRoot {
     property var silentNet: netComp.createObject(this, { name: "SilentNet", security: WifiSecurityType.Wpa2Psk })
     property var unknownNet: netComp.createObject(this, { name: "UnknownNet", security: WifiSecurityType.Unknown })
     property var wpaNet: netComp.createObject(this, { name: "WpaNet", security: WifiSecurityType.Wpa2Psk, known: true, connectShouldComplete: false })
+    property var freshNet: netComp.createObject(this, { name: "FreshNet", security: WifiSecurityType.Wpa2Psk, connectShouldComplete: false })
+    property var savedTimeoutNet: netComp.createObject(this, { name: "SavedTimeoutNet", security: WifiSecurityType.Wpa2Psk, known: true, connectShouldComplete: false })
+    property var authNet: netComp.createObject(this, { name: "AuthNet", security: WifiSecurityType.Wpa2Psk, known: true, connectShouldComplete: false })
     property var staleOld: netComp.createObject(this, { name: "StaleNet", security: WifiSecurityType.Wpa2Psk })
     property var staleNew: netComp.createObject(this, { name: "StaleNet", security: WifiSecurityType.Wpa2Psk })
     property var knownOpenNet: netComp.createObject(this, { name: "KnownOpenNet", security: WifiSecurityType.Open, known: true })
 
     Component.onCompleted: {
-        mockDev.networks.values = [openNet, oweNet, entNet, silentNet, unknownNet, wpaNet, staleOld, knownOpenNet];
+        mockDev.networks.values = [openNet, oweNet, entNet, silentNet, unknownNet, wpaNet, staleOld, knownOpenNet, freshNet, savedTimeoutNet, authNet];
     }
 
     PanelWindow {
@@ -242,16 +244,16 @@ ShellRoot {
             id: panel
             wifiDevice: mockDev
             radioOn: true
-            attemptTimeoutMs: 1500
+            attemptTimeoutMs: 1000
         }
     }
 
     Timer {
-        interval: 400; running: true
+        interval: 300; running: true
         onTriggered: panel.activateNetwork(openNet)
     }
     Timer {
-        interval: 600; running: true
+        interval: 500; running: true
         onTriggered: {
             panel.activateNetwork(oweNet);
             console.log("OPEN_OWE open=" + openNet.connectCount + "/" + openNet.pskCount
@@ -259,21 +261,24 @@ ShellRoot {
         }
     }
     Timer {
-        interval: 800; running: true
+        interval: 700; running: true
         onTriggered: {
             panel.activateNetwork(entNet);
             console.log("ENT_STATE error='" + panel.errorText + "' entCalls=" + entNet.connectCount + "/" + entNet.pskCount);
         }
     }
+    // Known secured network: saved-credential attempt via connect(), no PSK.
     Timer {
-        interval: 1000; running: true
+        interval: 900; running: true
         onTriggered: {
             panel.activateNetwork(wpaNet);
-            console.log("WPA_SAVED selected=" + (panel.selectedNetwork !== null) + " connect=" + wpaNet.connectCount + " calls=" + wpaNet.pskCount + " saved=" + (panel.savedAttempt ? "true" : "false"));
+            console.log("WPA_SAVED selected=" + (panel.selectedNetwork !== null) + " connect=" + wpaNet.connectCount
+                + " calls=" + wpaNet.pskCount + " saved=" + (panel.savedAttempt ? "true" : "false"));
         }
     }
+    // Saved attempt fails with NoSecrets -> prompt reopens.
     Timer {
-        interval: 1200; running: true
+        interval: 1100; running: true
         onTriggered: {
             wpaNet.connectionFailed(ConnectionFailReason.NoSecrets);
             console.log("WPA_FAIL connecting=" + panel.connecting
@@ -282,25 +287,26 @@ ShellRoot {
         }
     }
     Timer {
-        interval: 1600; running: true
+        interval: 1500; running: true
         onTriggered: {
             panel.passwordField.text = "correct";
             panel.submitPassword();
             panel.submitPassword();
             console.log("WPA_GUARD pskCalls=" + wpaNet.pskCount + " ignored=" + panel.ignoredClicks);
+            wpaNet.connected = true;
         }
     }
     Timer {
-        interval: 1800; running: true
+        interval: 1700; running: true
         onTriggered: {
-            wpaNet.connected = true;
             console.log("WPA_SUCCESS connecting=" + panel.connecting + " error='" + panel.errorText + "'");
         }
     }
+    // Stale-object re-lookup before submit.
     Timer {
-        interval: 2000; running: true
+        interval: 1900; running: true
         onTriggered: {
-            mockDev.networks.values = [openNet, oweNet, entNet, silentNet, unknownNet, wpaNet, staleNew];
+            mockDev.networks.values = [openNet, oweNet, entNet, silentNet, unknownNet, wpaNet, staleNew, knownOpenNet, freshNet, savedTimeoutNet, authNet];
             panel.activateNetwork(staleOld);
             panel.passwordField.text = "stale-pw";
             panel.submitPassword();
@@ -308,31 +314,131 @@ ShellRoot {
             staleNew.connected = true;
         }
     }
+    // Known=false secured network: prompt first, then connectWithPsk.
     Timer {
-        interval: 2400; running: true
+        interval: 2300; running: true
+        onTriggered: {
+            panel.activateNetwork(freshNet);
+            console.log("FRESH_PROMPT selected=" + (panel.selectedNetwork !== null) + " connect=" + freshNet.connectCount
+                + " calls=" + freshNet.pskCount + " promptOpen=" + (panel.selectedNetwork !== null)
+                + " connecting=" + panel.connecting);
+        }
+    }
+    Timer {
+        interval: 2500; running: true
+        onTriggered: {
+            panel.passwordField.text = "fresh-pw";
+            panel.submitPassword();
+            console.log("FRESH_SUBMIT pskCalls=" + freshNet.pskCount);
+            freshNet.connected = true;
+        }
+    }
+    Timer {
+        interval: 2700; running: true
+        onTriggered: {
+            console.log("FRESH_SUCCESS connecting=" + panel.connecting + " error='" + panel.errorText + "'");
+        }
+    }
+    // Unknown security stays prompt-first, never bare connect().
+    Timer {
+        interval: 2900; running: true
+        onTriggered: {
+            panel.activateNetwork(unknownNet);
+            console.log("UNKNOWN selected=" + (panel.selectedNetwork !== null) + " connect=" + unknownNet.connectCount
+                + " calls=" + unknownNet.pskCount + " promptOpen=" + (panel.selectedNetwork !== null)
+                + " connecting=" + panel.connecting);
+            panel.cancelAttempt();
+            console.log("UNKNOWN_CANCEL connecting=" + panel.connecting + " promptOpen=" + (panel.selectedNetwork !== null));
+        }
+    }
+    // Saved attempt timeout -> prompt reopens with saved-timeout message.
+    Timer {
+        interval: 3300; running: true
+        onTriggered: {
+            panel.activateNetwork(savedTimeoutNet);
+            console.log("SAVED_TIMEOUT_START selected=" + (panel.selectedNetwork !== null) + " connect=" + savedTimeoutNet.connectCount
+                + " calls=" + savedTimeoutNet.pskCount + " saved=" + (panel.savedAttempt ? "true" : "false"));
+        }
+    }
+    Timer {
+        interval: 4500; running: true
+        onTriggered: {
+            console.log("SAVED_TIMEOUT connecting=" + panel.connecting + " error='" + panel.errorText
+                + "' promptOpen=" + (panel.selectedNetwork !== null) + " pskCalls=" + savedTimeoutNet.pskCount);
+            panel.passwordField.text = "timeout-pw";
+            panel.submitPassword();
+            console.log("SAVED_TIMEOUT_RETRY pskCalls=" + savedTimeoutNet.pskCount);
+            savedTimeoutNet.connected = true;
+        }
+    }
+    Timer {
+        interval: 4700; running: true
+        onTriggered: {
+            console.log("SAVED_TIMEOUT_RECOVERED connecting=" + panel.connecting + " error='" + panel.errorText + "'");
+        }
+    }
+    // Saved attempt fails with WifiAuthTimeout -> same prompt reopen path.
+    Timer {
+        interval: 4900; running: true
+        onTriggered: {
+            panel.activateNetwork(authNet);
+            console.log("AUTH_START connect=" + authNet.connectCount + " calls=" + authNet.pskCount
+                + " saved=" + (panel.savedAttempt ? "true" : "false"));
+        }
+    }
+    Timer {
+        interval: 5100; running: true
+        onTriggered: {
+            authNet.connectionFailed(ConnectionFailReason.WifiAuthTimeout);
+            console.log("AUTH_FAIL connecting=" + panel.connecting + " error='" + panel.errorText
+                + "' promptOpen=" + (panel.selectedNetwork !== null) + " pskCalls=" + authNet.pskCount);
+            panel.passwordField.text = "auth-pw";
+            panel.submitPassword();
+            console.log("AUTH_RETRY pskCalls=" + authNet.pskCount);
+            authNet.connected = true;
+        }
+    }
+    Timer {
+        interval: 5300; running: true
+        onTriggered: {
+            console.log("AUTH_RECOVERED connecting=" + panel.connecting + " error='" + panel.errorText + "'");
+        }
+    }
+    // Known=false silent failure -> generic timeout (unchanged).
+    Timer {
+        interval: 5500; running: true
         onTriggered: {
             panel.activateNetwork(silentNet);
             panel.passwordField.text = "x";
             panel.submitPassword();
+            console.log("SILENT_SUBMIT pskCalls=" + silentNet.pskCount);
         }
     }
     Timer {
-        interval: 2800; running: true
+        interval: 6800; running: true
         onTriggered: {
-            panel.activateNetwork(unknownNet);
-            console.log("UNKNOWN selected=" + (panel.selectedNetwork !== null) + " connect=" + unknownNet.connectCount + " calls=" + unknownNet.pskCount);
+            console.log("TIMEOUT connecting=" + panel.connecting + " error='" + panel.errorText
+                + "' promptOpen=" + (panel.selectedNetwork !== null));
+            panel.cancelAttempt();
+            console.log("TIMEOUT_CANCEL connecting=" + panel.connecting + " promptOpen=" + (panel.selectedNetwork !== null)
+                + " error='" + panel.errorText + "'");
         }
     }
     Timer {
-        interval: 4200; running: true
+        interval: 7000; running: true
         onTriggered: {
-            console.log("TIMEOUT connecting=" + panel.connecting + " error='" + panel.errorText + "'");
             var ok = openNet.connectCount === 1 && openNet.pskCount === 0
                 && oweNet.connectCount === 1 && oweNet.pskCount === 0
                 && entNet.connectCount === 0 && entNet.pskCount === 0
-                && wpaNet.pskCount === 1
-                && staleOld.pskCount === 0 && staleNew.pskCount === 1
-                && panel.errorText === "Connection timed out";
+                && wpaNet.connectCount === 1 && wpaNet.pskCount === 1
+                && freshNet.connectCount === 0 && freshNet.pskCount === 1
+                && unknownNet.connectCount === 0 && unknownNet.pskCount === 0
+                && savedTimeoutNet.connectCount === 1 && savedTimeoutNet.pskCount === 1
+                && authNet.connectCount === 1 && authNet.pskCount === 1
+                && silentNet.connectCount === 0 && silentNet.pskCount === 1
+                && staleOld.connectCount === 0 && staleOld.pskCount === 0
+                && staleNew.connectCount === 0 && staleNew.pskCount === 1
+                && !panel.connecting && !panel.savedAttempt && panel.errorText === "";
             console.log(ok ? "MOCKPASS" : "MOCKFAIL");
         }
     }
@@ -340,7 +446,7 @@ ShellRoot {
 EOF
 quickshell -p "$QS_DIR/_mock_test.qml" >"$TMPROOT/mock.out" 2>&1 &
 mock_pid=$!
-sleep 7
+sleep 10
 kill "$mock_pid" 2>/dev/null || true
 wait "$mock_pid" 2>/dev/null || true
 rm -f "$QS_DIR/_mock_test.qml"
@@ -350,22 +456,36 @@ grep -qa 'NET_CONNECT:OpenNet' "$TMPROOT/mock.out" || mock_ok=0
 ! grep -qa 'NET_CONNECT_PSK:OpenNet' "$TMPROOT/mock.out" || mock_ok=0
 grep -qa 'NET_CONNECT:OweNet' "$TMPROOT/mock.out" || mock_ok=0
 ! grep -qa 'NET_CONNECT_PSK:OweNet' "$TMPROOT/mock.out" || mock_ok=0
-grep -qa "WPA_FAIL connecting=false error='Saved password failed — enter password' promptOpen=true" "$TMPROOT/mock.out" || mock_ok=0
 grep -qa 'WPA_SAVED selected=true connect=1 calls=0 saved=true' "$TMPROOT/mock.out" || mock_ok=0
+grep -qa "WPA_FAIL connecting=false error='Saved password failed — enter password' promptOpen=true pskCalls=0" "$TMPROOT/mock.out" || mock_ok=0
 grep -qa 'WPA_GUARD pskCalls=1 ignored=1' "$TMPROOT/mock.out" || mock_ok=0
-grep -qa 'UNKNOWN selected=true connect=0 calls=0' "$TMPROOT/mock.out" || mock_ok=0
+grep -qa "WPA_SUCCESS connecting=false error=''" "$TMPROOT/mock.out" || mock_ok=0
+grep -qa 'FRESH_PROMPT selected=true connect=0 calls=0 promptOpen=true connecting=false' "$TMPROOT/mock.out" || mock_ok=0
+grep -qa 'FRESH_SUBMIT pskCalls=1' "$TMPROOT/mock.out" || mock_ok=0
+grep -qa "FRESH_SUCCESS connecting=false error=''" "$TMPROOT/mock.out" || mock_ok=0
+grep -qa 'UNKNOWN selected=true connect=0 calls=0 promptOpen=true connecting=false' "$TMPROOT/mock.out" || mock_ok=0
+grep -qa 'UNKNOWN_CANCEL connecting=false promptOpen=false' "$TMPROOT/mock.out" || mock_ok=0
+grep -qa 'SAVED_TIMEOUT_START selected=true connect=1 calls=0 saved=true' "$TMPROOT/mock.out" || mock_ok=0
+grep -qa "SAVED_TIMEOUT connecting=false error='Connection timed out — enter password' promptOpen=true pskCalls=0" "$TMPROOT/mock.out" || mock_ok=0
+grep -qa 'SAVED_TIMEOUT_RETRY pskCalls=1' "$TMPROOT/mock.out" || mock_ok=0
+grep -qa "SAVED_TIMEOUT_RECOVERED connecting=false error=''" "$TMPROOT/mock.out" || mock_ok=0
+grep -qa 'AUTH_START connect=1 calls=0 saved=true' "$TMPROOT/mock.out" || mock_ok=0
+grep -qa "AUTH_FAIL connecting=false error='Saved password failed — enter password' promptOpen=true pskCalls=0" "$TMPROOT/mock.out" || mock_ok=0
+grep -qa 'AUTH_RETRY pskCalls=1' "$TMPROOT/mock.out" || mock_ok=0
+grep -qa "AUTH_RECOVERED connecting=false error=''" "$TMPROOT/mock.out" || mock_ok=0
 grep -qa 'STALE old=0 new=1' "$TMPROOT/mock.out" || mock_ok=0
-grep -qa "TIMEOUT connecting=false error='Connection timed out'" "$TMPROOT/mock.out" || mock_ok=0
+grep -qa "TIMEOUT connecting=false error='Connection timed out' promptOpen=true" "$TMPROOT/mock.out" || mock_ok=0
+grep -qa "TIMEOUT_CANCEL connecting=false promptOpen=false error=''" "$TMPROOT/mock.out" || mock_ok=0
 grep -qa "OPEN_OWE open=1/0 owe=1/0" "$TMPROOT/mock.out" || mock_ok=0
 grep -qa "ENT_STATE error='Enterprise Wi-Fi unsupported in v0.1'" "$TMPROOT/mock.out" || mock_ok=0
 if [[ $mock_ok -eq 1 ]]; then
-    pass "connect paths (mock): open/owe use connect(), enterprise refused, known secured saved-attempt path, saved failure reopens prompt, Unknown prompts, double-submit guard, stale re-lookup, timeout, Forget action"
-    grep -a 'NET_\|WPA_\|ENT_STATE\|STALE\|TIMEOUT\|MOCK' "$TMPROOT/mock.out" | sed 's/^/    /'
+    pass "connect paths (mock): open/owe connect(), enterprise refused, saved know connect() + NoSecrets/WifiAuthTimeout/timeout reopen prompt + connectWithPsk retry, fresh/Unknown prompt-first, double-submit guard, stale re-lookup, generic timeout"
+    grep -a 'NET_\|WPA_\|FRESH_\|UNKNOWN\|AUTH_\|SAVED_\|ENT_STATE\|STALE\|TIMEOUT\|MOCK' "$TMPROOT/mock.out" | sed 's/^/    /'
 else
-    fail "connect paths (mock): open/owe use connect(), enterprise refused, known secured saved-attempt path, saved failure reopens prompt, Unknown prompts, double-submit guard, stale re-lookup, timeout, Forget action"
+    fail "connect paths (mock): open/owe connect(), enterprise refused, saved known connect() + NoSecrets/WifiAuthTimeout/timeout reopen prompt + connectWithPsk retry, fresh/Unknown prompt-first, double-submit guard, stale re-lookup, generic timeout"
     cat "$TMPROOT/mock.out"
 fi
-note "real connect path UNVERIFIED (wlan0 unavailable, radio soft-blocked, no test SSID)"
+note "real connect path UNVERIFIED (no disposable test SSID; live Wi-Fi state left unchanged)"
 
 # PSS while running (before stopping)
 pss_kb=0

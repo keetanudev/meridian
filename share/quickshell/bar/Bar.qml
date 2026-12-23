@@ -2,41 +2,57 @@ import QtQuick
 import Quickshell.Hyprland
 import ".."
 
-// Meridian Bar — Phase 1a.
+// Meridian Bar (Phase 4.5 visual pass).
 //
-// Left: Hyprland workspaces. Center: HH:MM clock (layout-centered).
-// Right: placeholder labels only (wifi / bluetooth / pulseaudio /
-// battery / power) — no real data wired yet.
+// Left: Hyprland workspaces (sliding accent pill). Center: HH:MM
+// clock, layout-centered on the bar (M12). Right: Nerd Font icon
+// modules with hover/press micro-interactions and text tooltips.
 //
-// The Bar owns no notifications, OSD, lock, or pickers. Each cluster
-// is its own Component loaded through a Loader, so one bad cluster
-// cannot blank the whole bar.
+// The bar owns no notifications, OSD, lock, or pickers. Each
+// cluster is its own Component loaded through a Loader, so one bad
+// cluster cannot blank the whole bar. State properties
+// (wifiText/btText/batText…) stay in place for the module tests;
+// only their presentation changed from text to icons.
 Rectangle {
     id: root
-    color: Theme.surfaceColor
+    color: Theme.surface
 
     // Phase 4a: real Wi-Fi state bound from shell.qml (Wifi module).
     property string wifiText: "WiFi"
     property bool wifiConnected: false
+    property bool wifiOn: false
 
     signal wifiClicked()
     signal wifiRightClicked()
 
-    // Accent hairline along the bottom edge of the bar.
+    // Phase 4b: real Bluetooth state bound from shell.qml (Bt module).
+    property string btText: "BT"
+    property bool btConnected: false
+    property bool btPowered: false
+
+    signal btClicked()
+    signal btRightClicked()
+
+    // Phase 4c: real battery state bound from shell.qml (Power module).
+    property string batText: "BAT"
+    property bool batCharging: false
+
+    signal batClicked()
+
+    // Bottom hairline.
     Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         height: 1
-        color: Theme.accentColor
-        opacity: 0.35
+        color: Theme.border
     }
 
     // ------------------------------------------------------------ left
     Loader {
         id: workspacesLoader
         anchors.left: parent.left
-        anchors.leftMargin: 8
+        anchors.leftMargin: Theme.space2
         anchors.verticalCenter: parent.verticalCenter
         width: item ? item.implicitWidth : 0
         sourceComponent: workspacesComponent
@@ -87,6 +103,9 @@ Rectangle {
                 return n;
             }
 
+            readonly property int wsWidth: 20
+            readonly property int wsGap: 2
+
             // The Hyprland service populates asynchronously once its
             // event socket connects; refresh once immediately and
             // once more after connect (verified against 0.3.2).
@@ -111,10 +130,37 @@ Rectangle {
                 }
             }
 
+            // Sliding active pill, behind the numbers.
+            Rectangle {
+                id: activePill
+                width: wsRoot.wsWidth
+                height: Theme.barHeight - 8
+                y: 4
+                radius: Theme.radiusChip
+                color: Theme.accent
+                visible: wsRoot.activeId >= 1
+                x: wsRoot.activeId >= 1 ? (wsRoot.activeId - 1) * (wsRoot.wsWidth + wsRoot.wsGap) : 0
+
+                Behavior on x {
+                    NumberAnimation {
+                        duration: Theme.motionFast
+                        easing.type: Easing.Bezier
+                        easing.bezierCurve: Theme.curveMove
+                    }
+                }
+                Behavior on width {
+                    NumberAnimation {
+                        duration: Theme.motionBase
+                        easing.type: Easing.Bezier
+                        easing.bezierCurve: Theme.curveEnter
+                    }
+                }
+            }
+
             Row {
                 id: wsRow
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 4
+                spacing: wsRoot.wsGap
 
                 Repeater {
                     model: wsRoot.wsCount
@@ -125,27 +171,25 @@ Rectangle {
                         readonly property bool isActive: num === wsRoot.activeId
                         readonly property bool isOccupied: wsRoot.occupiedIds[num] === true
 
-                        width: 26
+                        width: wsRoot.wsWidth
                         height: Theme.barHeight
-
-                        Rectangle {
-                            anchors.fill: parent
-                            anchors.topMargin: 4
-                            anchors.bottomMargin: 4
-                            radius: Theme.radius
-                            color: Theme.accentColor
-                            opacity: 0.28
-                            visible: isActive
-                        }
 
                         Text {
                             anchors.centerIn: parent
                             text: num
-                            color: isActive ? Theme.accentColor
-                                            : (isOccupied ? Theme.textColor : Theme.mutedColor)
-                            font.family: "JetBrainsMono Nerd Font,Adwaita Mono,monospace"
-                            font.pixelSize: Theme.fontSize
+                            color: isActive ? Theme.accentText
+                                           : (isOccupied ? Theme.text : Theme.muted)
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.typeBase
                             font.bold: isActive || isOccupied
+
+                            Behavior on color {
+                                ColorAnimation {
+                                    duration: Theme.motionBase
+                                    easing.type: Easing.Bezier
+                                    easing.bezierCurve: Theme.curveEnter
+                                }
+                            }
                         }
                     }
                 }
@@ -155,7 +199,7 @@ Rectangle {
 
     // ---------------------------------------------------------- center
     // Layout-centered on the bar itself (never a ghost mirror of the
-    // left/right clusters), so it stays centered at any width.
+    // left/right clusters), so it stays centered at any width (M12).
     Loader {
         id: clockLoader
         anchors.centerIn: parent
@@ -184,20 +228,19 @@ Rectangle {
                 onTriggered: clockText.updateClock()
             }
 
-            font.family: "JetBrainsMono Nerd Font,Adwaita Mono,monospace"
-            font.pixelSize: Theme.fontSize
-            color: Theme.textColor
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.typeEmphasis
+            font.weight: Font.Medium
+            font.letterSpacing: 0.5
+            color: Theme.text
         }
     }
 
     // ----------------------------------------------------------- right
-    // Wi-Fi is real since Phase 4a (bound state, click opens the
-    // panel, right-click toggles the radio). BT/VOL/BAT/PWR remain
-    // text placeholders. No Nerd Font icons yet.
     Loader {
         id: rightLoader
         anchors.right: parent.right
-        anchors.rightMargin: 10
+        anchors.rightMargin: Theme.space2
         anchors.verticalCenter: parent.verticalCenter
         width: item ? item.implicitWidth : 0
         sourceComponent: rightComponent
@@ -207,39 +250,110 @@ Rectangle {
         id: rightComponent
 
         Row {
-            spacing: 14
+            spacing: Theme.space1
 
-            Text {
-                width: 90
-                text: root.wifiText
-                color: root.wifiConnected ? Theme.textColor : Theme.mutedColor
-                font.family: "JetBrainsMono Nerd Font,Adwaita Mono,monospace"
-                font.pixelSize: Theme.fontSize
-                font.bold: root.wifiConnected
-                elide: Text.ElideRight
-
-                MouseArea {
-                    anchors.fill: parent
-                    acceptedButtons: Qt.LeftButton | Qt.RightButton
-                    onClicked: function (mouse) {
-                        if (mouse.button === Qt.RightButton)
-                            root.wifiRightClicked();
-                        else
-                            root.wifiClicked();
-                    }
-                }
+            ModuleButton {
+                glyph: root.wifiOn ? "󰖩" : "󰤭"
+                label: "Wi-Fi"
+                detail: root.wifiText
+                active: root.wifiConnected
+                onClicked: root.wifiClicked()
+                onRightClicked: root.wifiRightClicked()
             }
 
-            Repeater {
-                model: ["BT", "VOL", "BAT", "PWR"]
+            ModuleButton {
+                glyph: root.btPowered ? "󰂯" : "󰂲"
+                label: "Bluetooth"
+                detail: root.btText
+                active: root.btPowered
+                onClicked: root.btClicked()
+                onRightClicked: root.btRightClicked()
+            }
 
-                delegate: Text {
-                    required property var modelData
-                    text: modelData
-                    color: Theme.mutedColor
-                    font.family: "JetBrainsMono Nerd Font,Adwaita Mono,monospace"
-                    font.pixelSize: Theme.fontSize
+            ModuleButton {
+                glyph: "󰕾"
+                label: "Volume"
+            }
+
+            ModuleButton {
+                glyph: "󰁹"
+                label: "Battery"
+                detail: root.batText
+                active: root.batCharging
+                onClicked: root.batClicked()
+            }
+
+            ModuleButton {
+                glyph: "󰐥"
+                label: "Power"
+            }
+        }
+    }
+
+    // Icon module: compact padding, hover pill, press dim, accent
+    // tint. No scaling, so hovering never nudges the bar layout.
+    component ModuleButton: Item {
+        id: mb
+
+        property string glyph: ""
+        property string label: ""
+        property string detail: ""
+        property bool active: false
+
+        signal clicked()
+        signal rightClicked()
+
+        width: moduleIcon.implicitWidth + 12
+        height: Theme.barHeight
+
+        Accessible.role: Accessible.Button
+        Accessible.name: label
+        Accessible.description: detail
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: parent.width
+            height: 20
+            radius: Theme.radiusChip
+            color: moduleMouse.containsMouse ? Theme.surfaceElevated : "transparent"
+            opacity: moduleMouse.pressed ? 0.7 : 1.0
+
+            Behavior on color {
+                ColorAnimation {
+                    duration: Theme.motionFast
+                    easing.type: Easing.Bezier
+                    easing.bezierCurve: Theme.curveEnter
                 }
+            }
+        }
+
+        Icon {
+            id: moduleIcon
+            anchors.centerIn: parent
+            glyph: mb.glyph
+            size: Theme.iconSize
+            tint: moduleMouse.containsMouse ? Theme.accent
+                                            : (mb.active ? Theme.text : Theme.muted)
+
+            Behavior on tint {
+                ColorAnimation {
+                    duration: Theme.motionFast
+                    easing.type: Easing.Bezier
+                    easing.bezierCurve: Theme.curveEnter
+                }
+            }
+        }
+
+        MouseArea {
+            id: moduleMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            onClicked: function (mouse) {
+                if (mouse.button === Qt.RightButton)
+                    mb.rightClicked();
+                else
+                    mb.clicked();
             }
         }
     }

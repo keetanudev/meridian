@@ -699,10 +699,21 @@ EOF
         fi
     fi
 
+    # nmcli permission probe shared by checks 11 and 13.
+    local perm=""
+    perm=$(nmcli general permissions 2>/dev/null | awk '$1=="org.freedesktop.NetworkManager.settings.modify.system" {print $2}')
+
     # 11. polkit rule ----------------------------------------------------
     local polkit_rule="/etc/polkit-1/rules.d/50-meridian-network.rules"
+    local polkit_dir="/etc/polkit-1/rules.d"
     if [[ -f $polkit_rule ]]; then
         d_report OK 11 "polkit rule" "present at $polkit_rule"
+    elif [[ -d $polkit_dir && ( ! -r $polkit_dir || ! -x $polkit_dir ) && "$perm" == "yes" ]]; then
+        d_report OK 11 "polkit rule" \
+            "active (settings.modify.system=yes; $polkit_dir not readable by this user, cannot stat $polkit_rule directly)"
+    elif [[ -d $polkit_dir && ( ! -r $polkit_dir || ! -x $polkit_dir ) ]]; then
+        d_report WARN 11 "polkit rule" \
+            "cannot verify $polkit_rule ($polkit_dir not readable; settings.modify.system=${perm:-missing}; suggest sudo scripts/install-network-polkit.sh)"
     else
         d_report WARN 11 "polkit rule" \
             "missing at $polkit_rule (suggest scripts/install-network-polkit.sh)"
@@ -720,8 +731,6 @@ EOF
     fi
 
     # 13. nmcli settings.modify.system -----------------------------------
-    local perm=""
-    perm=$(nmcli general permissions 2>/dev/null | awk '$1=="org.freedesktop.NetworkManager.settings.modify.system" {print $2}')
     if [[ "$perm" == "yes" ]]; then
         d_report OK 13 "nmcli settings.modify.system" "yes"
     else

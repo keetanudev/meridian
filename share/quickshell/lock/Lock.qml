@@ -152,7 +152,7 @@ Item {
 
         surface: Component {
             WlSessionLockSurface {
-                color: Theme.surfaceColor
+                color: Theme.bg
 
                 LockUi {
                     anchors.fill: parent

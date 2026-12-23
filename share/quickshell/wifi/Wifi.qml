@@ -59,6 +59,11 @@ Item {
             panelLoader.item.visible = !panelLoader.item.visible;
     }
 
+    function hidePanel() {
+        if (panelLoader.item)
+            panelLoader.item.visible = false;
+    }
+
     Component.onCompleted: console.log("meridian-wifi: state=" + stateText)
 
     onStateTextChanged: console.log("meridian-wifi: state=" + stateText)

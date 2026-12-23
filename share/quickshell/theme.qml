@@ -1,14 +1,83 @@
 pragma Singleton
 import QtQuick
+import Quickshell
 
-// Token stub for Phase 1a — real token engine is Phase 7.
-// Do NOT read ~/.config/meridian/tokens.json yet (does not exist in Phase 1a).
+// Meridian design tokens (Phase 4.5).
+//
+// One source of truth for colour, spacing, radius, typography and
+// motion. Consumers must not hardcode literals; the legacy Phase 1a
+// names (surfaceColor/textColor/accentColor/mutedColor/barHeight/
+// fontSize/radius) stay as aliases so every existing binding and
+// test keeps working unchanged.
+//
+// MER_REDUCE_MOTION=1 collapses every duration to 0 and swaps the
+// bezier curves for linear, without changing layout or behaviour.
 QtObject {
-    property int barHeight: 24
-    property int radius: 6
-    property color surfaceColor: "#282a36"
-    property color textColor: "#f8f8f2"
-    property color accentColor: "#bd93f9"
-    property color mutedColor: "#6272a4"
-    property int fontSize: 12
+    id: theme
+
+    readonly property bool reduceMotion: Quickshell.env("MER_REDUCE_MOTION") === "1"
+
+    // ---------------------------------------------------------- color
+    readonly property color bg: "#16161e"              // app/screen backdrop
+    readonly property color surface: "#1a1b26"         // panels/bar/cards
+    readonly property color surfaceAlt: "#24283b"      // inputs, tracks
+    readonly property color surfaceElevated: "#2a2f45" // hover/select
+    readonly property color border: "#14ffffff"        // 8% white
+    readonly property color borderStrong: "#29ffffff"  // 16% white
+    readonly property color text: "#c0caf5"
+    readonly property color textDim: "#a9b1d6"
+    readonly property color muted: "#565f89"           // captions/empty
+    readonly property color accent: "#7aa2f7"
+    readonly property color accentDim: "#7aa2f733"     // accent @20%
+    readonly property color accentText: "#16161e"      // on accent
+    readonly property color error: "#f7768e"
+    readonly property color success: "#9ece6a"
+    readonly property color warning: "#e0af68"
+    readonly property color shadow: "#00000066"
+
+    // --------------------------------------------------------- spacing
+    readonly property int space1: 4
+    readonly property int space2: 8
+    readonly property int space3: 12
+    readonly property int space4: 16
+    readonly property int space5: 20
+    readonly property int space6: 24
+
+    // ---------------------------------------------------------- radius
+    readonly property int radiusPanel: 10
+    readonly property int radiusRow: 8
+    readonly property int radiusPill: 999
+    readonly property int radiusChip: 6
+
+    // ------------------------------------------------------ typography
+    readonly property string fontFamily: "JetBrainsMono Nerd Font,Adwaita Mono,monospace"
+    readonly property int typeBase: 12
+    readonly property int typeSmall: 11
+    readonly property int typeEmphasis: 13
+    readonly property int typeLockClock: 72
+    readonly property int iconSize: 14
+    readonly property int iconSizeHeader: 18
+
+    // ---------------------------------------------------------- motion
+    // Durations in ms. Reduced motion => 0 (instant, no overshoot).
+    readonly property int motionFast: reduceMotion ? 0 : 120
+    readonly property int motionBase: reduceMotion ? 0 : 200
+    readonly property int motionSlow: reduceMotion ? 0 : 280
+    readonly property int motionOverlay: reduceMotion ? 0 : 220
+    readonly property int motionSpring: reduceMotion ? 0 : 320
+
+    // Easing.Bezier control points [x1, y1, x2, y2].
+    readonly property var curveEnter: reduceMotion ? [0, 0, 1, 1] : [0.22, 1, 0.36, 1]
+    readonly property var curveExit: reduceMotion ? [0, 0, 1, 1] : [0.64, 0, 0.78, 0]
+    readonly property var curveMove: reduceMotion ? [0, 0, 1, 1] : [0.16, 1, 0.30, 1]
+    readonly property var curveSpring: reduceMotion ? [0, 0, 1, 1] : [0.34, 1.56, 0.64, 1]
+
+    // ------------------------------------------------ legacy aliases
+    readonly property int barHeight: 24
+    readonly property int radius: radiusRow
+    readonly property color surfaceColor: surface
+    readonly property color textColor: text
+    readonly property color accentColor: accent
+    readonly property color mutedColor: muted
+    readonly property int fontSize: typeBase
 }

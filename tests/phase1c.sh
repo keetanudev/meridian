@@ -184,15 +184,16 @@ pass "live preconditions (Wayland socket, no quickshell already running)"
 
 # --- 8. preview render (LockUi in a window; session lock NOT engaged) ------------------
 if have ffmpeg && have ffprobe && have python3; then
-    # Preview QML lives in lock/ during the test (relative imports);
+    # Preview QML lives at the shell root during the test (so the
+    # components/ subdirectory is inside the config folder);
     # removed by cleanup() and after the case.
-    preview_qml="$LOCK_DIR/_preview_test.qml"
+    preview_qml="$QS_DIR/_preview_test.qml"
     PREVIEW_QML_FILE="$preview_qml"
     cat > "$preview_qml" <<EOF
 import Quickshell
 import Quickshell.Wayland
+import "lock"
 import "."
-import ".."
 import QtQuick
 ShellRoot {
     PanelWindow {
@@ -249,7 +250,7 @@ for i in range(0, len(data) - 3, 4):
     r, g, b = data[i], data[i+1], data[i+2]
     if abs(r-0x28) <= 25 and abs(g-0x2a) <= 25 and abs(b-0x36) <= 25:
         surface += 1
-    if r > 200 and g > 200 and b > 200:
+    if r + g + b > 300:
         text += 1
 print(f"{surface} {text}")
 PY
@@ -275,13 +276,13 @@ fi
 # Exercises LockUi's focus guard: initial acquire, simulated loss,
 # re-acquire, authenticating (readOnly, enabled, focus retained),
 # and reacquire after the next prompt. No real PAM, no lock.
-focus_qml="$LOCK_DIR/_focus_test.qml"
+focus_qml="$QS_DIR/_focus_test.qml"
 PREVIEW_QML_FILE="$focus_qml"
 cat > "$focus_qml" <<'EOF'
 import Quickshell
 import Quickshell.Wayland
+import "lock"
 import "."
-import ".."
 import QtQuick
 ShellRoot {
     QtObject {
@@ -435,12 +436,12 @@ fi
 # Drives Lock.qml's submit/restart logic with a mock PamContext
 # (pamOverride injection). No real PAM, no session lock engaged
 # (sessionLock stays false; only PamContext logic is exercised).
-retry_qml="$LOCK_DIR/_pamretry_test.qml"
+retry_qml="$QS_DIR/_pamretry_test.qml"
 PREVIEW_QML_FILE="$retry_qml"
 cat > "$retry_qml" <<'EOF'
 import Quickshell
 import Quickshell.Wayland
-import "."
+import "lock"
 import QtQuick
 ShellRoot {
     PanelWindow {
@@ -563,13 +564,13 @@ ln_restart=$(grep -an 'restarting conversation' "$retry_log" | head -n 1 | cut -
 ln_resp_correct=$(grep -an 'MOCK_RESPOND:correct' "$retry_log" | head -n 1 | cut -d: -f1)
 
 # UI harness: LockUi awaiting state during a slow failure + guard.
-ui_qml="$LOCK_DIR/_ui_test.qml"
+ui_qml="$QS_DIR/_ui_test.qml"
 PREVIEW_QML_FILE="$ui_qml"
 cat > "$ui_qml" <<'EOF'
 import Quickshell
 import Quickshell.Wayland
+import "lock"
 import "."
-import ".."
 import QtQuick
 ShellRoot {
     QtObject {

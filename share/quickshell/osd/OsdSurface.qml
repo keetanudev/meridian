@@ -3,14 +3,14 @@ import Quickshell
 import Quickshell.Wayland
 import ".."
 
-// Volume OSD surface (Phase 3): thin bar, top-center under the
-// Bar, no background pill beyond the track itself, no text/icon.
-// Unmuted = solid Theme.textColor fill; muted = dim (35%).
+// Volume OSD surface (Phase 3, restyled 4.5): thin bar, top-center
+// under the Bar, no card background beyond the track itself, no
+// text/icon. Unmuted = solid Theme.text fill; muted = 35% dim.
 // Fill chases the new level with an exponential ease (sanctioned
-// M13 exception for the OSD chase: 220 ms OutExpo, inside the
-// 200 ms layer baseline tolerance). Auto-hides after ~1.6 s and
-// unmaps completely (visible=false), leaving no layer surface.
-// No BackgroundEffect.blurRegion (M3).
+// M13 exception for the OSD chase: 160 ms OutExpo). Show fades in
+// 120 ms, hide fades out 160 ms and then unmaps completely
+// (visible=false), leaving no layer surface. No
+// BackgroundEffect.blurRegion (M3).
 PanelWindow {
     id: root
 
@@ -34,7 +34,16 @@ PanelWindow {
     function show(newLevel, newMuted) {
         muted = newMuted;
         level = Math.max(0, Math.min(1, newLevel));
-        visible = true;
+        if (!visible) {
+            track.opacity = 0;
+            visible = true;
+        }
+        // Keep the OSD steady across rapid volume ticks: restarting a
+        // from-0 fade on every change made it blink. The fade now only
+        // brings the current opacity up to 1, so an already-visible OSD
+        // just updates its fill.
+        fadeOut.stop();
+        fadeIn.restart();
         hideTimer.restart();
     }
 
@@ -43,13 +52,38 @@ PanelWindow {
         interval: 1600
         running: false
         repeat: false
-        onTriggered: root.visible = false
+        onTriggered: fadeOut.start()
+    }
+
+    NumberAnimation {
+        id: fadeIn
+        target: track
+        property: "opacity"
+        to: 1
+        duration: Theme.reduceMotion ? 0 : 120
+        easing.type: Easing.Bezier
+        easing.bezierCurve: Theme.curveEnter
+    }
+
+    SequentialAnimation {
+        id: fadeOut
+        NumberAnimation {
+            target: track
+            property: "opacity"
+            to: 0
+            duration: Theme.reduceMotion ? 0 : 160
+            easing.type: Easing.Bezier
+            easing.bezierCurve: Theme.curveExit
+        }
+        ScriptAction { script: root.visible = false }
     }
 
     Rectangle {
+        id: track
         anchors.fill: parent
-        radius: Theme.radius
-        color: Theme.surfaceColor
+        radius: Theme.radiusPill
+        color: Theme.surfaceAlt
+        opacity: 0
 
         Rectangle {
             id: fill
@@ -57,21 +91,30 @@ PanelWindow {
             anchors.top: parent.top
             anchors.bottom: parent.bottom
             width: parent.width * root.level
-            radius: Theme.radius
-            color: Theme.textColor
+            radius: Theme.radiusPill
+            color: Theme.text
             opacity: root.muted ? 0.35 : 1.0
 
             Behavior on width {
                 NumberAnimation {
-                    duration: 220
+                    duration: Theme.reduceMotion ? 0 : 160
                     easing.type: Easing.OutExpo
                 }
             }
 
             Behavior on opacity {
                 NumberAnimation {
-                    duration: 200
-                    easing.type: Easing.OutCubic
+                    duration: Theme.motionBase
+                    easing.type: Easing.Bezier
+                    easing.bezierCurve: Theme.curveEnter
+                }
+            }
+
+            Behavior on color {
+                ColorAnimation {
+                    duration: Theme.motionBase
+                    easing.type: Easing.Bezier
+                    easing.bezierCurve: Theme.curveEnter
                 }
             }
         }

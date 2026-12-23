@@ -4,12 +4,14 @@ import Quickshell.Wayland
 import Quickshell.Networking
 import ".."
 
-// Wi-Fi dropdown panel (Phase 4a). Full-screen transparent
-// backdrop (click-away closes) + card top-right under the bar.
-// Data/actions are driven by Wifi.qml over the signals below;
-// this file is presentational state only (selected network,
+// Wi-Fi dropdown panel (Phase 4a, restyled 4.5). Full-screen
+// transparent backdrop (click-away closes) + card top-right under
+// the bar. Data/actions are driven by Wifi.qml over the signals
+// below; this file is presentational state only (selected network,
 // password entry, connecting/error display). No polling timers:
 // networks/connected/radio all come from Networking bindings.
+// Styling-only pass: no IPC names, state machine or lazy split
+// changed.
 PanelWindow {
     id: root
 
@@ -47,7 +49,7 @@ PanelWindow {
     signal closeRequested()
 
     // Test/observability handle to the password input.
-    property alias passwordField: passwordInput
+    property alias passwordField: passwordInput.textInput
 
     function networksList() {
         return root.wifiDevice && root.wifiDevice.networks ? root.wifiDevice.networks.values : [];
@@ -101,7 +103,7 @@ PanelWindow {
             if (needsPsk(net.security) && net.known) {
                 startAttempt(net, "", true);
             } else {
-                passwordInput.forceActiveFocus();
+                passwordInput.textInput.forceActiveFocus();
             }
             return;
         }
@@ -134,10 +136,10 @@ PanelWindow {
             return;
         }
         var net = findNetwork(selectedNetwork.name) || selectedNetwork;
-        var pw = passwordInput.text;
+        var pw = passwordInput.textInput.text;
         if (pw === "")
             return;
-        passwordInput.text = "";
+        passwordInput.textInput.text = "";
         startAttempt(net, pw, false);
     }
 
@@ -157,7 +159,7 @@ PanelWindow {
             // Reopen the prompt for a retry on the same SSID.
             selectedNetwork = findNetwork(failedName) || attemptedNetwork || null;
             if (selectedNetwork)
-                passwordInput.forceActiveFocus();
+                passwordInput.textInput.forceActiveFocus();
         }
     }
 
@@ -225,208 +227,232 @@ PanelWindow {
         onClicked: root.closeRequested()
     }
 
-    Rectangle {
+    PanelCard {
         id: card
         anchors.top: parent.top
         anchors.right: parent.right
-        anchors.topMargin: Theme.barHeight + 8
-        anchors.rightMargin: 8
-        width: 320
-        height: cardColumn.implicitHeight + 20
-        radius: Theme.radius
-        color: Theme.surfaceColor
-        border.color: Theme.mutedColor
-        border.width: 1
+        anchors.topMargin: 4
+        anchors.rightMargin: Theme.space2
+        title: "Wi-Fi"
+        icon: "󰖩"
+        open: root.visible
+        maxHeight: root.height * 0.6
 
+        // ------------------------------------------------ radio row
+        Row {
+            width: parent.width
+            height: 32
+            spacing: Theme.space2
+
+            SectionTitle {
+                id: radioTitle
+                text: "Radio"
+                height: 32
+                verticalAlignment: Text.AlignVCenter
+            }
+
+            Item {
+                width: Math.max(0, parent.width - radioTitle.implicitWidth
+                                - radioSwitch.width - refreshButton.width
+                                - parent.spacing * 3)
+                height: 1
+            }
+
+            Switch {
+                id: radioSwitch
+                y: 6
+                checked: root.radioOn
+                onToggled: root.radioToggleRequested()
+            }
+
+            PillButton {
+                id: refreshButton
+                y: 2
+                label: "Refresh"
+                onClicked: root.refreshRequested()
+            }
+        }
+
+        Divider { width: parent.width; verticalMargin: 0 }
+
+        // ------------------------------------------------ network list
         Column {
-            id: cardColumn
-            anchors.fill: parent
-            anchors.margins: 10
-            spacing: 8
+            width: parent.width
+            spacing: Theme.space1
+            visible: root.networksModel.length === 0
 
-            Row {
-                width: parent.width
-                spacing: 10
-
-                Text {
-                    text: "Wi-Fi"
-                    color: Theme.textColor
-                    font.family: "JetBrainsMono Nerd Font,Adwaita Mono,monospace"
-                    font.pixelSize: Theme.fontSize
-                    font.bold: true
-                }
-
-                Text {
-                    text: root.radioOn ? "On" : "Off"
-                    color: root.radioOn ? Theme.accentColor : Theme.mutedColor
-                    font.family: "JetBrainsMono Nerd Font,Adwaita Mono,monospace"
-                    font.pixelSize: Theme.fontSize
-                    MouseArea {
-                        anchors.fill: parent
-                        onClicked: root.radioToggleRequested()
-                    }
-                }
-
-                Text {
-                    text: "Refresh"
-                    color: Theme.mutedColor
-                    font.family: "JetBrainsMono Nerd Font,Adwaita Mono,monospace"
-                    font.pixelSize: Theme.fontSize
-                    MouseArea {
-                        anchors.fill: parent
-                        onClicked: root.refreshRequested()
-                    }
-                }
+            Icon {
+                anchors.horizontalCenter: parent.horizontalCenter
+                glyph: root.radioOn ? "󰤭" : "󰖩"
+                size: 20
+                tint: Theme.muted
             }
-
             Text {
-                visible: root.networksModel.length === 0
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
                 text: root.radioOn ? "No networks found" : "Wi-Fi is off"
-                color: Theme.mutedColor
-                font.family: "JetBrainsMono Nerd Font,Adwaita Mono,monospace"
-                font.pixelSize: Theme.fontSize
+                color: Theme.muted
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.typeSmall
             }
+        }
 
-            Repeater {
-                model: root.networksModel
+        Repeater {
+            model: root.networksModel
 
-                delegate: Row {
-                    required property var modelData
-                    width: parent.width
-                    spacing: 8
+            delegate: PanelRow {
+                required property var modelData
+                width: parent.width
+                rowHeight: 40
 
-                    Text {
-                        text: (modelData.connected ? "● " : "") + modelData.name
-                        color: modelData.connected ? Theme.accentColor : Theme.textColor
-                        font.family: "JetBrainsMono Nerd Font,Adwaita Mono,monospace"
-                        font.pixelSize: Theme.fontSize
-                        font.bold: modelData.connected
-                        elide: Text.ElideRight
-                        width: 120
+                Row {
+                    anchors.fill: parent
+                    spacing: Theme.space2
+
+                    Icon {
+                        id: secIcon
+                        anchors.verticalCenter: parent.verticalCenter
+                        size: 14
+                        glyph: modelData.connected ? "󰖩"
+                               : (modelData.security === WifiSecurityType.Open ? "󰖩" : "󰌾")
+                        tint: modelData.connected ? Theme.accent : Theme.muted
                     }
 
-                    Text {
-                        text: Math.round(modelData.signalStrength * 100) + "%"
-                        color: Theme.mutedColor
-                        font.family: "JetBrainsMono Nerd Font,Adwaita Mono,monospace"
-                        font.pixelSize: Theme.fontSize
-                    }
+                    Column {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.max(0, parent.width - secIcon.width
+                                        - actionButton.width
+                                        - (forgetText.visible ? forgetText.width : 0)
+                                        - parent.spacing * 3)
+                        spacing: 1
 
-                    Text {
-                        text: modelData.security === WifiSecurityType.Open ? "open" : "secured"
-                        color: Theme.mutedColor
-                        font.family: "JetBrainsMono Nerd Font,Adwaita Mono,monospace"
-                        font.pixelSize: Theme.fontSize
-                    }
+                        Text {
+                            width: parent.width
+                            text: modelData.name
+                            color: modelData.connected ? Theme.accent : Theme.text
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.typeBase
+                            font.bold: modelData.connected
+                            elide: Text.ElideRight
+                        }
 
-                    Text {
-                        text: modelData.connected ? "Disconnect" : "Connect"
-                        color: Theme.accentColor
-                        font.family: "JetBrainsMono Nerd Font,Adwaita Mono,monospace"
-                        font.pixelSize: Theme.fontSize
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: root.activateNetwork(modelData)
+                        Text {
+                            width: parent.width
+                            text: (modelData.connected ? "Connected"
+                                   : (modelData.known ? "Saved"
+                                   : (modelData.security === WifiSecurityType.Open ? "Open" : "Secured")))
+                                  + " · " + Math.round(modelData.signalStrength * 100) + "%"
+                            color: Theme.muted
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.typeSmall
+                            elide: Text.ElideRight
                         }
                     }
 
+                    PillButton {
+                        id: actionButton
+                        anchors.verticalCenter: parent.verticalCenter
+                        label: modelData.connected ? "Disconnect" : "Connect"
+                        primary: modelData.connected
+                        onClicked: root.activateNetwork(modelData)
+                    }
+
                     Text {
+                        id: forgetText
+                        anchors.verticalCenter: parent.verticalCenter
                         visible: modelData.known
                         text: "Forget"
-                        color: Theme.mutedColor
-                        font.family: "JetBrainsMono Nerd Font,Adwaita Mono,monospace"
-                        font.pixelSize: Theme.fontSize
+                        color: forgetMouse.containsMouse ? Theme.text : Theme.muted
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.typeSmall
+
                         MouseArea {
+                            id: forgetMouse
                             anchors.fill: parent
+                            hoverEnabled: true
                             onClicked: modelData.forget()
                         }
                     }
                 }
             }
+        }
 
-            Item {
+        // ------------------------------------------------ password
+        Divider {
+            width: parent.width
+            verticalMargin: 0
+            visible: root.selectedNetwork !== null
+        }
+
+        Column {
+            width: parent.width
+            visible: root.selectedNetwork !== null
+            spacing: Theme.space2
+
+            Text {
                 width: parent.width
-                height: passwordRow.visible ? passwordRow.implicitHeight + 22 : 0
-                visible: root.selectedNetwork !== null
+                text: root.selectedNetwork ? ("Password for " + root.selectedNetwork.name) : ""
+                color: Theme.text
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.typeSmall
+                elide: Text.ElideRight
+            }
 
-                Column {
-                    id: passwordRow
-                    anchors.fill: parent
-                    spacing: 4
+            Row {
+                width: parent.width
+                spacing: Theme.space2
 
-                    Text {
-                        text: root.selectedNetwork ? ("Password for " + root.selectedNetwork.name + ":") : ""
-                        color: Theme.textColor
-                        font.family: "JetBrainsMono Nerd Font,Adwaita Mono,monospace"
-                        font.pixelSize: Theme.fontSize
-                    }
+                TextInputField {
+                    id: passwordInput
+                    width: Math.max(0, parent.width - connectButton.width
+                                    - cancelButton.width - parent.spacing * 2)
+                    placeholder: "Password"
+                    echoMode: TextInput.Password
+                    onAccepted: root.submitPassword()
+                }
 
-                    Row {
-                        spacing: 6
+                PillButton {
+                    id: connectButton
+                    y: 2
+                    label: "Connect"
+                    primary: true
+                    onClicked: root.submitPassword()
+                }
 
-                        Rectangle {
-                            width: 200
-                            height: 24
-                            radius: Theme.radius
-                            color: Theme.surfaceColor
-                            border.color: Theme.mutedColor
-                            border.width: 1
-
-                            TextInput {
-                                id: passwordInput
-                                anchors.fill: parent
-                                anchors.leftMargin: 8
-                                anchors.rightMargin: 8
-                                verticalAlignment: Text.AlignVCenter
-                                echoMode: TextInput.Password
-                                color: Theme.textColor
-                                font.family: "JetBrainsMono Nerd Font,Adwaita Mono,monospace"
-                                font.pixelSize: Theme.fontSize
-                                onAccepted: root.submitPassword()
-                            }
-                        }
-
-                        Text {
-                            text: "Connect"
-                            color: Theme.accentColor
-                            font.family: "JetBrainsMono Nerd Font,Adwaita Mono,monospace"
-                            font.pixelSize: Theme.fontSize
-                            MouseArea {
-                                anchors.fill: parent
-                                onClicked: root.submitPassword()
-                            }
-                        }
-
-                        Text {
-                            text: "Cancel"
-                            color: Theme.mutedColor
-                            font.family: "JetBrainsMono Nerd Font,Adwaita Mono,monospace"
-                            font.pixelSize: Theme.fontSize
-                            MouseArea {
-                                anchors.fill: parent
-                                onClicked: root.cancelAttempt()
-                            }
-                        }
-                    }
+                PillButton {
+                    id: cancelButton
+                    y: 2
+                    label: "Cancel"
+                    onClicked: root.cancelAttempt()
                 }
             }
+        }
 
-            Text {
-                visible: root.connecting
-                text: root.savedAttempt ? "Connecting with saved password..." : "Connecting..."
-                color: Theme.mutedColor
-                font.family: "JetBrainsMono Nerd Font,Adwaita Mono,monospace"
-                font.pixelSize: Theme.fontSize
-            }
+        Text {
+            width: parent.width
+            visible: root.connecting
+            text: root.savedAttempt ? "Connecting with saved password…" : "Connecting…"
+            color: Theme.muted
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.typeSmall
+        }
 
-            Text {
-                visible: root.errorText !== ""
-                width: parent.width
-                text: root.errorText
-                color: Theme.accentColor
-                font.family: "JetBrainsMono Nerd Font,Adwaita Mono,monospace"
-                font.pixelSize: Theme.fontSize
-                wrapMode: Text.Wrap
+        Text {
+            width: parent.width
+            visible: root.errorText !== ""
+            text: root.errorText
+            color: Theme.error
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.typeSmall
+            wrapMode: Text.Wrap
+            opacity: visible ? 1 : 0
+
+            Behavior on opacity {
+                NumberAnimation {
+                    duration: Theme.motionFast
+                    easing.type: Easing.Bezier
+                    easing.bezierCurve: Theme.curveEnter
+                }
             }
         }
     }

@@ -7,6 +7,8 @@ import "lock"
 import "notify"
 import "osd"
 import "wifi"
+import "bt"
+import "power"
 import QtQuick
 
 ShellRoot {
@@ -29,6 +31,23 @@ ShellRoot {
     // MER_NO_WIFI_PANEL=1 disables both for tests/rollback.
     readonly property bool wifiEnabledModule: Quickshell.env("MER_NO_WIFI_PANEL") !== "1"
 
+    // Phase 4b: Bluetooth watcher/panel unless MER_NO_BT_PANEL=1.
+    readonly property bool btEnabledModule: Quickshell.env("MER_NO_BT_PANEL") !== "1"
+
+    // Phase 4c: Power watcher/panel unless MER_NO_POWER_PANEL=1.
+    readonly property bool powerEnabledModule: Quickshell.env("MER_NO_POWER_PANEL") !== "1"
+
+    // Only one dropdown may be open at a time: opening one closes the
+    // others (clicking the same icon still toggles it shut).
+    function closeOtherPanels(keep) {
+        if (keep !== "wifi" && wifiLoader.item)
+            wifiLoader.item.hidePanel();
+        if (keep !== "bt" && btLoader.item)
+            btLoader.item.hidePanel();
+        if (keep !== "power" && powerLoader.item)
+            powerLoader.item.hidePanel();
+    }
+
     PanelWindow {
         id: barWindow
         anchors.top: true
@@ -37,12 +56,7 @@ ShellRoot {
         exclusiveZone: Theme.barHeight
         implicitHeight: Theme.barHeight
         visible: true
-        // Opaque window background (not "transparent"): the bar is a
-        // solid strip by design, and an opaque window color ensures
-        // the mapped surface buffer paints Theme.surfaceColor even
-        // if child presentation hiccups. The Bar's own root Rectangle
-        // uses the same color, so this changes no appearance.
-        color: Theme.surfaceColor
+        color: Theme.surface
         WlrLayershell.layer: WlrLayershell.Top
         WlrLayershell.namespace: "meridian-bar"
 
@@ -50,7 +64,13 @@ ShellRoot {
             id: barItem
             anchors.fill: parent
             wifiText: wifiLoader.item ? wifiLoader.item.stateText : "n/a"
-            wifiConnected: wifiLoader.item ? wifiLoader.item.connected : false
+            wifiConnected: wifiLoader.item ? !!wifiLoader.item.connected : false
+            wifiOn: wifiLoader.item ? !!wifiLoader.item.wifiOn : false
+            btText: btLoader.item ? btLoader.item.stateText : "n/a"
+            btConnected: btLoader.item ? !!btLoader.item.connected : false
+            btPowered: btLoader.item ? !!btLoader.item.powered : false
+            batText: powerLoader.item ? powerLoader.item.stateText : "n/a"
+            batCharging: powerLoader.item ? !!powerLoader.item.charging : false
         }
     }
 
@@ -149,6 +169,7 @@ ShellRoot {
         target: barItem
 
         function onWifiClicked() {
+            shellRoot.closeOtherPanels("wifi");
             if (wifiLoader.item)
                 wifiLoader.item.togglePanel();
         }
@@ -156,6 +177,49 @@ ShellRoot {
         function onWifiRightClicked() {
             if (wifiLoader.item)
                 wifiLoader.item.toggleRadio();
+        }
+
+        function onBtClicked() {
+            shellRoot.closeOtherPanels("bt");
+            if (btLoader.item)
+                btLoader.item.togglePanel();
+        }
+
+        function onBtRightClicked() {
+            if (btLoader.item)
+                btLoader.item.toggleRadio();
+        }
+
+        function onBatClicked() {
+            shellRoot.closeOtherPanels("power");
+            if (powerLoader.item)
+                powerLoader.item.togglePanel();
+        }
+    }
+
+    Loader {
+        id: powerLoader
+        active: shellRoot.powerEnabledModule
+        sourceComponent: powerComponent
+    }
+
+    Component {
+        id: powerComponent
+
+        Power {
+        }
+    }
+
+    Loader {
+        id: btLoader
+        active: shellRoot.btEnabledModule
+        sourceComponent: btComponent
+    }
+
+    Component {
+        id: btComponent
+
+        Bt {
         }
     }
 
