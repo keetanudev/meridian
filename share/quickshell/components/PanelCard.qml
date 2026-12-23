@@ -24,6 +24,7 @@ Rectangle {
     property bool open: true
 
     default property alias contentData: contentColumn.data
+    property alias flickable: flick
 
     readonly property int headerHeight: headerRow.visible ? headerRow.implicitHeight : 0
     readonly property int dividerHeight: headerDivider.visible ? headerDivider.implicitHeight : 0

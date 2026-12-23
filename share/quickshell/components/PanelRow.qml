@@ -8,13 +8,15 @@ Rectangle {
 
     property int rowHeight: 36
     property int horizontalPadding: Theme.space3
+    property bool selected: false
 
     default property alias contentData: inner.data
 
     implicitHeight: rowHeight
     height: rowHeight
     radius: Theme.radiusRow
-    color: hover.hovered ? Theme.surfaceElevated : "transparent"
+    color: selected ? Theme.accentDim
+                    : (hover.hovered ? Theme.surfaceElevated : "transparent")
 
     Behavior on color {
         ColorAnimation {

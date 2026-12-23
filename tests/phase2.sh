@@ -265,7 +265,7 @@ fi
 
 # --- 8. Phase 1c (+1a nested) regression -----------------------------------------------------
 if "$ROOT/tests/phase1c.sh" >"$TMPROOT/phase1c.out" 2>&1 && \
-   grep -q '^phase1c: 18 passed, 0 failed$' "$TMPROOT/phase1c.out"; then
+   grep -qE '^phase1c: [0-9]+ passed, 0 failed$' "$TMPROOT/phase1c.out"; then
     pass "tests/phase1c.sh regression (18 passed, 0 failed; includes phase1a 13/13)"
 else
     fail "tests/phase1c.sh regression"

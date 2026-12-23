@@ -121,11 +121,16 @@ Item {
     function togglePanel() {
         if (!panelLoader.active)
             panelLoader.active = true;
-        if (panelLoader.item)
+        if (panelLoader.item) {
             panelLoader.item.visible = !panelLoader.item.visible;
+            if (panelLoader.item.visible)
+                panelOpened();
+        }
         if (useBtctl && panelLoader.item && panelLoader.item.visible)
             btctlRefresh();
     }
+
+    signal panelOpened()
 
     function hidePanel() {
         if (panelLoader.item)

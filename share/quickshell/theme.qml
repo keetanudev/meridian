@@ -18,22 +18,59 @@ QtObject {
     readonly property bool reduceMotion: Quickshell.env("MER_REDUCE_MOTION") === "1"
 
     // ---------------------------------------------------------- color
+    // Mutable palette tokens: the Phase 5 picker previews by assigning
+    // these through applyTokens(), so every consumer's ColorAnimation
+    // on Theme.* fires (liquid crossfade) instead of snapping.
     readonly property color bg: "#16161e"              // app/screen backdrop
-    readonly property color surface: "#1a1b26"         // panels/bar/cards
-    readonly property color surfaceAlt: "#24283b"      // inputs, tracks
-    readonly property color surfaceElevated: "#2a2f45" // hover/select
-    readonly property color border: "#14ffffff"        // 8% white
-    readonly property color borderStrong: "#29ffffff"  // 16% white
-    readonly property color text: "#c0caf5"
+    property color surface: "#1a1b26"                   // panels/bar/cards
+    readonly property color surfaceAlt: "#24283b"       // inputs, tracks
+    readonly property color surfaceElevated: "#2a2f45"  // hover/select
+    readonly property color border: "#14ffffff"         // 8% white
+    readonly property color borderStrong: "#29ffffff"   // 16% white
+    property color text: "#c0caf5"
     readonly property color textDim: "#a9b1d6"
-    readonly property color muted: "#565f89"           // captions/empty
-    readonly property color accent: "#7aa2f7"
-    readonly property color accentDim: "#7aa2f733"     // accent @20%
-    readonly property color accentText: "#16161e"      // on accent
+    property color muted: "#565f89"                     // captions/empty
+    property color accent: "#7aa2f7"
+    readonly property color accentDim: Qt.rgba(accent.r, accent.g, accent.b, 0.2)
+    readonly property color accentText: "#16161e"       // on accent
     readonly property color error: "#f7768e"
     readonly property color success: "#9ece6a"
     readonly property color warning: "#e0af68"
     readonly property color shadow: "#00000066"
+
+    // Effective aliases: what the running shell is actually showing
+    // (committed palette, or a picker preview on top of it).
+    readonly property color effectiveAccent: accent
+    readonly property color effectiveSurface: surface
+    readonly property color effectiveText: text
+    readonly property color effectiveMuted: muted
+
+    // Apply a palette (theme.state or a picker preview). Only the
+    // fields present are changed, so partial previews are safe.
+    function applyTokens(tokens) {
+        if (!tokens)
+            return;
+        if (tokens.accent !== undefined)
+            accent = tokens.accent;
+        if (tokens.surface !== undefined)
+            surface = tokens.surface;
+        if (tokens.text !== undefined)
+            text = tokens.text;
+        if (tokens.muted !== undefined)
+            muted = tokens.muted;
+        if (tokens.radius !== undefined)
+            radius = tokens.radius;
+    }
+
+    // Restore the built-in baseline palette.
+    function resetTokens() {
+        surface = "#1a1b26";
+        text = "#c0caf5";
+        muted = "#565f89";
+        accent = "#7aa2f7";
+        radius = 8;
+    }
+
 
     // --------------------------------------------------------- spacing
     readonly property int space1: 4
@@ -74,7 +111,7 @@ QtObject {
 
     // ------------------------------------------------ legacy aliases
     readonly property int barHeight: 24
-    readonly property int radius: radiusRow
+    property int radius: 8
     readonly property color surfaceColor: surface
     readonly property color textColor: text
     readonly property color accentColor: accent

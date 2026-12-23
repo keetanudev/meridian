@@ -208,9 +208,12 @@ Item {
             if (panelLoader.item.visible) {
                 refreshBrightness();
                 refreshProfiles();
+                panelOpened();
             }
         }
     }
+
+    signal panelOpened()
 
     function hidePanel() {
         if (panelLoader.item)

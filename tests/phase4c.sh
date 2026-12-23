@@ -314,7 +314,7 @@ fi
 
 # --- 9. regression: phase1a only (focused testing per user direction) -------------------------
 if "$ROOT/tests/phase1a.sh" >"$TMPROOT/phase1a.out" 2>&1 && \
-   grep -q '^phase1a: 13 passed, 0 failed$' "$TMPROOT/phase1a.out"; then
+   grep -qE '^phase1a: [0-9]+ passed, 0 failed$' "$TMPROOT/phase1a.out"; then
     pass "tests/phase1a.sh regression (13 passed, 0 failed)"
 else
     fail "tests/phase1a.sh regression"

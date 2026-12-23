@@ -1,0 +1,8 @@
+[
+  {"name":"tokyonight","accent":"#7aa2f7","surface":"#1a1b26","text":"#c0caf5","muted":"#565f89","radius":8},
+  {"name":"dracula","accent":"#bd93f9","surface":"#282a36","text":"#f8f8f2","muted":"#6272a4","radius":8},
+  {"name":"catppuccin","accent":"#cba6f7","surface":"#1e1e2e","text":"#cdd6f4","muted":"#6c7086","radius":8},
+  {"name":"gruvbox","accent":"#fabd2f","surface":"#282828","text":"#ebdbb2","muted":"#928374","radius":6},
+  {"name":"nord","accent":"#88c0d0","surface":"#2e3440","text":"#eceff4","muted":"#4c566a","radius":8},
+  {"name":"everforest","accent":"#a7c080","surface":"#2d353b","text":"#d3c6aa","muted":"#859289","radius":8}
+]

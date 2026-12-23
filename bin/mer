@@ -18,8 +18,12 @@ Usage: mer <subcommand> [options]
 
 Subcommands:
   update    Update Meridian components (Phase 0 stub)
-  doctor    Run portable Phase 0 health checks
-  theme     Theme switching (Phase 0 stub)
+  doctor    Run portable health checks (--clear-preview for stale previews)
+  theme     Open the theme picker, or apply: mer theme [name]
+  wallpaper Open the wallpaper picker, or set: mer wallpaper [path]
+  cursor    Open the cursor picker, or set: mer cursor [name]
+  bar       Open the bar-style picker, or set: mer bar [name]
+  pickers   Show picker state/preview status
   scale     Display scaling (Phase 0 stub)
   lock      Screen lock (QML lock via shell IPC, hyprlock fallback)
   rescue    Launch a standalone terminal fallback (kitty -> foot -> alacritty)
@@ -31,8 +35,8 @@ Subcommands:
 Options:
   -h, --help  Show this help
 
-Phase 0: stubs are non-destructive and exit 0 with a
-"not implemented in Phase 0" message. Nothing here deploys live.
+Pickers open in the running Meridian shell over IPC; with a value they
+write the committed state directly. Nothing here deploys live config.
 EOF
 }
 
@@ -337,6 +341,256 @@ EOF
     fi
     printf 'mer lock: falling back to hyprlock\n' >&2
     exec "$hyprlock_bin"
+}
+
+# ------------------------------------------------------------- pickers
+mer_root() { cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd; }
+state_dir() { printf '%s' "${MERIDIAN_STATE_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/meridian}"; }
+runtime_base() { printf '%s' "${XDG_RUNTIME_DIR:-/run/user/$(id -u 2>/dev/null || echo 1000)}"; }
+runtime_dir() { printf '%s' "${MERIDIAN_RUNTIME_DIR:-$(runtime_base)/meridian}"; }
+preview_path() { printf '%s/preview.json' "$(runtime_dir)"; }
+palettes_file() { printf '%s/share/quickshell/pickers/palettes.json' "$(mer_root)"; }
+
+shell_pid_now() {
+    local rt pidfile pid
+    rt=$(runtime_base)
+    pidfile="$rt/meridian-shell.pid"
+    [[ -r $pidfile ]] || return 1
+    pid=$(tr -d '[:space:]' < "$pidfile" 2>/dev/null)
+    [[ $pid =~ ^[0-9]+$ ]] || return 1
+    kill -0 "$pid" 2>/dev/null || return 1
+    printf '%s' "$pid"
+}
+
+ipc_picker() {
+    local pid out
+    if ! pid=$(shell_pid_now); then
+        printf 'mer: Meridian shell is not running (start it with mer-shell start)\n' >&2
+        return 1
+    fi
+    out=$(run3 quickshell ipc --pid "$pid" call meridian-picker "$@" 2>&1) || {
+        local rc=$?
+        printf 'mer: picker IPC failed: %s\n' "${out:-exit $rc}" >&2
+        return $rc
+    }
+    printf '%s\n' "$out"
+}
+
+bar_styles() {
+    local d
+    d="$(mer_root)/share/quickshell/bar-styles"
+    if [[ -d $d ]]; then
+        find "$d" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort
+    else
+        printf 'default\n'
+    fi
+}
+
+state_field() {
+    local file=$1 key=$2
+    [[ -r $file ]] || return 1
+    sed -n "s/^${key}=//p" "$file" | head -n 1
+}
+
+write_state() { # file key=value...
+    local file=$1; shift
+    local dir tmp
+    dir=$(dirname "$file")
+    mkdir -p "$dir" || return 1
+    tmp="$file.tmp.$$"
+    : > "$tmp" || return 1
+    local kv
+    for kv in "$@"; do
+        printf '%s\n' "$kv" >> "$tmp" || { rm -f "$tmp"; return 1; }
+    done
+    mv -f "$tmp" "$file"
+}
+
+theme_field() { # source name field
+    local src=$1 name=$2 field=$3
+    if have python3; then
+        python3 - "$src" "$name" "$field" <<'PY'
+import json, sys
+src, name, field = sys.argv[1:4]
+try:
+    data = json.load(open(src))
+except Exception:
+    sys.exit(1)
+items = data if isinstance(data, list) else [data]
+for it in items:
+    if isinstance(it, dict) and it.get("name") == name:
+        v = it.get(field)
+        if v is not None:
+            print(v)
+        break
+PY
+    else
+        grep -F "\"name\":\"$name\"" "$src" 2>/dev/null | head -n 1 \
+            | grep -o "\"$field\":\"[^\"]*\"" | head -n 1 | cut -d'"' -f4
+    fi
+}
+
+theme_source_for() { # name -> path
+    local name=$1 f
+    if grep -qF "\"name\":\"$name\"" "$(palettes_file)" 2>/dev/null; then
+        printf '%s' "$(palettes_file)"
+        return 0
+    fi
+    f="$(state_dir)/themes/$name.json"
+    if [[ -f $f ]]; then
+        printf '%s' "$f"
+        return 0
+    fi
+    return 1
+}
+
+theme_names() {
+    sed -n 's/.*"name":"\([^"]*\)".*/\1/p' "$(palettes_file)" 2>/dev/null
+    if [[ -d "$(state_dir)/themes" ]]; then
+        find "$(state_dir)/themes" -maxdepth 1 -type f -name '*.json' -printf '%f\n' 2>/dev/null \
+            | sed 's/\.json$//'
+    fi
+}
+
+theme_apply() { # name
+    local name=$1 src accent surface text muted radius
+    if ! src=$(theme_source_for "$name"); then
+        printf 'mer theme: unknown palette: %s\n' "$name" >&2
+        printf 'available: %s\n' "$(theme_names | tr '\n' ' ')" >&2
+        return 2
+    fi
+    accent=$(theme_field "$src" "$name" accent)
+    surface=$(theme_field "$src" "$name" surface)
+    text=$(theme_field "$src" "$name" text)
+    muted=$(theme_field "$src" "$name" muted)
+    radius=$(theme_field "$src" "$name" radius)
+    radius=${radius:-8}
+    if [[ -z $accent || -z $surface || -z $text || -z $muted ]]; then
+        printf 'mer theme: palette %s is incomplete (need accent/surface/text/muted)\n' "$name" >&2
+        return 1
+    fi
+    write_state "$(state_dir)/theme.state" \
+        "name=$name" "accent=$accent" "surface=$surface" \
+        "text=$text" "muted=$muted" "radius=$radius" || {
+        printf 'mer theme: cannot write %s/theme.state\n' "$(state_dir)" >&2
+        return 1
+    }
+    printf 'theme: committed %s (accent %s)\n' "$name" "$accent"
+    printf 'note: reopen the picker to apply it live to the running shell\n'
+}
+
+wallpaper_apply() { # path
+    local path=$1 abs hp_bin conf pidfile old_pid
+    [[ -f $path ]] || { printf 'mer wallpaper: not a file: %s\n' "$path" >&2; return 2; }
+    abs=$(readlink -f -- "$path") || return 1
+    write_state "$(state_dir)/wallpaper.state" "path=$abs" || {
+        printf 'mer wallpaper: cannot write state\n' >&2
+        return 1
+    }
+    hp_bin=${MER_HYRPRAPER:-hyprpaper}
+    if ! have "$hp_bin"; then
+        printf 'mer wallpaper: hyprpaper is not installed; state saved but wallpaper not applied\n' >&2
+        return 1
+    fi
+    conf="$(state_dir)/hyprpaper.conf"
+    mkdir -p "$(dirname "$conf")" "$(runtime_dir)" || return 1
+    {
+        printf 'preload = %s\n' "$abs"
+        printf 'wallpaper = *, %s\n' "$abs"
+    } > "$conf" || return 1
+    pidfile="$(runtime_dir)/hyprpaper.pid"
+    if [[ -r $pidfile ]]; then
+        old_pid=$(tr -d '[:space:]' < "$pidfile")
+        if [[ $old_pid =~ ^[0-9]+$ ]] && kill -0 "$old_pid" 2>/dev/null; then
+            kill "$old_pid" 2>/dev/null || true
+        fi
+    fi
+    nohup "$hp_bin" -c "$conf" >/dev/null 2>&1 &
+    printf '%s\n' "$!" > "$pidfile"
+    sleep 0.3
+    if ! kill -0 "$(cat "$pidfile")" 2>/dev/null; then
+        printf 'mer wallpaper: hyprpaper failed to start with %s\n' "$conf" >&2
+        return 1
+    fi
+    printf 'wallpaper: applied %s\n' "$abs"
+}
+
+cursor_apply() { # name
+    local name=$1 hc
+    hc=${MER_HYPRCTL:-hyprctl}
+    if ! have "$hc"; then
+        printf 'mer cursor: hyprctl not found\n' >&2
+        return 1
+    fi
+    if ! "$hc" setcursor "$name" 24; then
+        printf 'mer cursor: hyprctl setcursor failed\n' >&2
+        return 1
+    fi
+    write_state "$(state_dir)/cursor.state" "name=$name" || return 1
+    printf 'cursor: applied %s\n' "$name"
+}
+
+bar_apply() { # style
+    local style=$1
+    if ! bar_styles | grep -qx "$style"; then
+        printf 'mer bar: unknown bar style: %s (available: %s)\n' \
+            "$style" "$(bar_styles | tr '\n' ' ')" >&2
+        return 2
+    fi
+    write_state "$(state_dir)/bar.state" "style=$style" || return 1
+    printf 'bar: committed style %s (no restyle engine in v0.1)\n' "$style"
+}
+
+cmd_picker() { # mode [value]
+    local mode=$1 value=${2:-}
+    if [[ $value == -h || $value == --help ]]; then
+        case $mode in
+            theme) printf 'Usage: mer theme [name]      (no name opens the picker)\n' ;;
+            wallpaper) printf 'Usage: mer wallpaper [path]  (no path opens the picker)\n' ;;
+            cursor) printf 'Usage: mer cursor [name]     (no name opens the picker)\n' ;;
+            bar) printf 'Usage: mer bar [name]        (no name opens the picker)\n' ;;
+        esac
+        return 0
+    fi
+    case $mode in
+        theme)
+            if [[ -n $value ]]; then theme_apply "$value"; else ipc_picker open theme; fi ;;
+        wallpaper)
+            if [[ -n $value ]]; then wallpaper_apply "$value"; else ipc_picker open wallpaper; fi ;;
+        cursor)
+            if [[ -n $value ]]; then cursor_apply "$value"; else ipc_picker open cursor; fi ;;
+        bar)
+            if [[ -n $value ]]; then bar_apply "$value"; else ipc_picker open bar; fi ;;
+        *)
+            printf 'mer picker: unknown mode: %s\n' "$mode" >&2
+            return 2 ;;
+    esac
+}
+
+cmd_pickers() {
+    local m f pv
+    printf 'state dir: %s\n' "$(state_dir)"
+    for m in theme wallpaper cursor bar; do
+        f="$(state_dir)/$m.state"
+        if [[ -r $f ]]; then
+            printf '%-9s %s\n' "$m:" "$(tr '\n' ' ' < "$f")"
+        else
+            printf '%-9s (none)\n' "$m:"
+        fi
+    done
+    pv=$(preview_path)
+    if [[ -e $pv ]]; then
+        printf 'preview:  present at %s\n' "$pv"
+    else
+        printf 'preview:  none\n'
+    fi
+    if have "${MER_HYRPRAPER:-hyprpaper}"; then
+        printf 'hyprpaper: available\n'
+    else
+        printf 'hyprpaper: unavailable\n'
+    fi
+    printf 'bar styles: %s\n' "$(bar_styles | tr '\n' ' ')"
+    printf 'palettes: %s\n' "$(theme_names | tr '\n' ' ')"
 }
 
 # ----------------------------------------------------------------- doctor
@@ -738,6 +992,71 @@ EOF
             "got ${perm:-missing}, expected yes"
     fi
 
+    # 14. picker state files ---------------------------------------------
+    local st_dir theme_state wp_state cur_state bar_state v_name v_path v_style
+    st_dir=$(state_dir)
+    theme_state="$st_dir/theme.state"
+    if [[ ! -e $theme_state ]]; then
+        d_report OK 14 "theme state" "no theme state (default palette)"
+    else
+        v_name=$(state_field "$theme_state" name)
+        local v_accent
+        v_accent=$(state_field "$theme_state" accent)
+        if [[ -n $v_name && $v_accent =~ ^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$ ]]; then
+            d_report OK 14 "theme state" "$v_name ($v_accent)"
+        else
+            d_report WARN 14 "theme state" \
+                "invalid $theme_state (name='${v_name:-}', accent='${v_accent:-}')"
+        fi
+    fi
+
+    wp_state="$st_dir/wallpaper.state"
+    if [[ ! -e $wp_state ]]; then
+        d_report OK 15 "wallpaper state" "no wallpaper state"
+    else
+        v_path=$(state_field "$wp_state" path)
+        if [[ -n $v_path && -f $v_path ]]; then
+            d_report OK 15 "wallpaper state" "$v_path"
+        else
+            d_report WARN 15 "wallpaper state" \
+                "wallpaper path missing or unreadable: ${v_path:-<empty>}"
+        fi
+    fi
+
+    cur_state="$st_dir/cursor.state"
+    if [[ ! -e $cur_state ]]; then
+        d_report OK 16 "cursor state" "no cursor state"
+    else
+        v_name=$(state_field "$cur_state" name)
+        local icons_dir="${MER_ICONS_DIR:-/usr/share/icons}"
+        if [[ -n $v_name && -d $icons_dir/$v_name/cursors ]]; then
+            d_report OK 16 "cursor state" "$v_name"
+        elif [[ -n $v_name ]]; then
+            d_report WARN 16 "cursor state" \
+                "cursor theme '$v_name' not found under $icons_dir"
+        else
+            d_report WARN 16 "cursor state" "invalid $cur_state (empty name)"
+        fi
+    fi
+
+    bar_state="$st_dir/bar.state"
+    if [[ ! -e $bar_state ]]; then
+        d_report OK 17 "bar state" "no bar state (default style)"
+    else
+        v_style=$(state_field "$bar_state" style)
+        if [[ -n $v_style ]] && bar_styles | grep -qx "$v_style"; then
+            d_report OK 17 "bar state" "$v_style"
+        else
+            d_report WARN 17 "bar state" "unknown bar style: ${v_style:-<empty>}"
+        fi
+    fi
+
+    if have "${MER_HYRPRAPER:-hyprpaper}"; then
+        d_report OK 18 "hyprpaper" "available (${MER_HYRPRAPER:-hyprpaper})"
+    else
+        d_report WARN 18 "hyprpaper" "not installed; wallpaper picker is unavailable"
+    fi
+
     printf 'mer doctor: %d FAIL, %d WARN\n' "$DOCTOR_FAILS" "$DOCTOR_WARNS"
     [[ $DOCTOR_FAILS -eq 0 ]]
 }
@@ -778,7 +1097,15 @@ main() {
             cmd_lock "$@"
             return $?
             ;;
-        update|theme|scale|idle|default)
+        theme|wallpaper|cursor|bar)
+            cmd_picker "$cmd" "$@"
+            return $?
+            ;;
+        pickers)
+            cmd_pickers
+            return $?
+            ;;
+        update|scale|idle|default)
             local a
             for a in "$@"; do
                 if [[ $a == --help || $a == -h ]]; then

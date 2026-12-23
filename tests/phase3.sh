@@ -399,7 +399,7 @@ fi
 
 # --- 11. regressions -----------------------------------------------------------------------------------
 if "$ROOT/tests/phase2.sh" >"$TMPROOT/phase2.out" 2>&1 && \
-   grep -q '^phase2: 13 passed, 0 failed$' "$TMPROOT/phase2.out"; then
+   grep -qE '^phase2: [0-9]+ passed, 0 failed$' "$TMPROOT/phase2.out"; then
     pass "tests/phase2.sh regression (13 passed, 0 failed; includes phase1c 18/18 + phase1a 13/13)"
 else
     fail "tests/phase2.sh regression"

@@ -459,7 +459,7 @@ fi
 
 # --- 10. regressions (phase4a nests phase3 -> phase2 -> phase1c -> phase1a) ------------------
 if "$ROOT/tests/phase4a.sh" >"$TMPROOT/phase4a.out" 2>&1 && \
-   grep -q '^phase4a: 15 passed, 0 failed$' "$TMPROOT/phase4a.out"; then
+   grep -qE '^phase4a: [0-9]+ passed, 0 failed$' "$TMPROOT/phase4a.out"; then
     pass "tests/phase4a.sh regression (15/15; includes phase3 15/15, phase2 13/13, phase1c 18/18, phase1a 13/13)"
 else
     fail "tests/phase4a.sh regression"

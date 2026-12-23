@@ -9,6 +9,7 @@ import "osd"
 import "wifi"
 import "bt"
 import "power"
+import "pickers"
 import QtQuick
 
 ShellRoot {
@@ -46,6 +47,26 @@ ShellRoot {
             btLoader.item.hidePanel();
         if (keep !== "power" && powerLoader.item)
             powerLoader.item.hidePanel();
+        if (keep !== "picker" && pickerLoader.item)
+            pickerLoader.item.cancelAndClose();
+    }
+
+    // Picker is one lazy surface; the first IPC open activates it.
+    property string pendingPickerMode: ""
+
+    function openPicker(mode) {
+        closeOtherPanels("picker");
+        if (!pickerLoader.active) {
+            pendingPickerMode = mode;
+            pickerLoader.active = true;
+        } else if (pickerLoader.item) {
+            pickerLoader.item.openMode(mode);
+        }
+    }
+
+    function closePicker() {
+        if (pickerLoader.item)
+            pickerLoader.item.cancelAndClose();
     }
 
     PanelWindow {
@@ -221,6 +242,65 @@ ShellRoot {
 
         Bt {
         }
+    }
+
+    // Phase 5: one lazy picker surface (theme/wallpaper/cursor/bar).
+    Loader {
+        id: pickerLoader
+        active: false
+        sourceComponent: pickerComponent
+
+        onLoaded: {
+            if (item && shellRoot.pendingPickerMode !== "") {
+                var m = shellRoot.pendingPickerMode;
+                shellRoot.pendingPickerMode = "";
+                item.openMode(m);
+            }
+        }
+    }
+
+    Component {
+        id: pickerComponent
+
+        Picker {
+        }
+    }
+
+    IpcHandler {
+        target: "meridian-picker"
+
+        function open(mode: string): string {
+            shellRoot.openPicker(mode);
+            return pickerLoader.item && pickerLoader.item.visible
+                   ? ("open:" + pickerLoader.item.mode) : "closed";
+        }
+
+        function close(): string {
+            shellRoot.closePicker();
+            return "closed";
+        }
+
+        function status(): string {
+            return pickerLoader.item && pickerLoader.item.visible
+                   ? pickerLoader.item.mode : "closed";
+        }
+    }
+
+    // Panels opened through their own IPC also close the picker and
+    // the other panels (one-dropdown rule, both directions).
+    Connections {
+        target: wifiLoader.item
+        function onPanelOpened() { shellRoot.closeOtherPanels("wifi"); }
+    }
+
+    Connections {
+        target: btLoader.item
+        function onPanelOpened() { shellRoot.closeOtherPanels("bt"); }
+    }
+
+    Connections {
+        target: powerLoader.item
+        function onPanelOpened() { shellRoot.closeOtherPanels("power"); }
     }
 
     Connections {
