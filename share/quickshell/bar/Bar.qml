@@ -39,6 +39,11 @@ Rectangle {
 
     signal batClicked()
 
+    // Volume/Power bar modules open the existing Power panel (which
+    // hosts the volume slider); no separate panel is introduced.
+    signal volumeClicked()
+    signal powerClicked()
+
     // Bottom hairline.
     Rectangle {
         anchors.left: parent.left
@@ -103,7 +108,7 @@ Rectangle {
                 return n;
             }
 
-            readonly property int wsWidth: 20
+            readonly property int wsWidth: 24
             readonly property int wsGap: 2
 
             // The Hyprland service populates asynchronously once its
@@ -273,6 +278,7 @@ Rectangle {
             ModuleButton {
                 glyph: "󰕾"
                 label: "Volume"
+                onClicked: root.volumeClicked()
             }
 
             ModuleButton {
@@ -286,6 +292,7 @@ Rectangle {
             ModuleButton {
                 glyph: "󰐥"
                 label: "Power"
+                onClicked: root.powerClicked()
             }
         }
     }
@@ -325,6 +332,14 @@ Rectangle {
                     easing.bezierCurve: Theme.curveEnter
                 }
             }
+
+            Behavior on opacity {
+                NumberAnimation {
+                    duration: Theme.motionFast
+                    easing.type: Easing.Bezier
+                    easing.bezierCurve: Theme.curveEnter
+                }
+            }
         }
 
         Icon {
@@ -333,7 +348,7 @@ Rectangle {
             glyph: mb.glyph
             size: Theme.iconSize
             tint: moduleMouse.containsMouse ? Theme.accent
-                                            : (mb.active ? Theme.text : Theme.muted)
+                                            : (mb.active ? Theme.text : Theme.textDim)
 
             Behavior on tint {
                 ColorAnimation {

@@ -56,17 +56,30 @@ Item {
         if (!panelLoader.active)
             panelLoader.active = true;
         if (panelLoader.item) {
-            panelLoader.item.visible = !panelLoader.item.visible;
-            if (panelLoader.item.visible)
+            var it = panelLoader.item;
+            if (it.visible && !it.closing) {
+                if (it.requestClose)
+                    it.requestClose();
+                else
+                    it.visible = false;
+            } else {
+                if (it.cancelClose)
+                    it.cancelClose();
+                it.visible = true;
                 panelOpened();
+            }
         }
     }
 
     signal panelOpened()
 
-    function hidePanel() {
-        if (panelLoader.item)
-            panelLoader.item.visible = false;
+    function hidePanel(instant) {
+        if (panelLoader.item) {
+            if (panelLoader.item.requestClose)
+                panelLoader.item.requestClose(instant);
+            else
+                panelLoader.item.visible = false;
+        }
     }
 
     Component.onCompleted: console.log("meridian-wifi: state=" + stateText)
@@ -93,7 +106,7 @@ Item {
             }
             onRadioToggleRequested: root.toggleRadio()
             onRefreshRequested: root.refreshNetworks()
-            onCloseRequested: panelLoader.item.visible = false
+            onCloseRequested: root.hidePanel()
         }
     }
 

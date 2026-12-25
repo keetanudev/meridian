@@ -1,8 +1,8 @@
 [
-  {"name":"tokyonight","accent":"#7aa2f7","surface":"#1a1b26","text":"#c0caf5","muted":"#565f89","radius":8},
-  {"name":"dracula","accent":"#bd93f9","surface":"#282a36","text":"#f8f8f2","muted":"#6272a4","radius":8},
-  {"name":"catppuccin","accent":"#cba6f7","surface":"#1e1e2e","text":"#cdd6f4","muted":"#6c7086","radius":8},
-  {"name":"gruvbox","accent":"#fabd2f","surface":"#282828","text":"#ebdbb2","muted":"#928374","radius":6},
-  {"name":"nord","accent":"#88c0d0","surface":"#2e3440","text":"#eceff4","muted":"#4c566a","radius":8},
-  {"name":"everforest","accent":"#a7c080","surface":"#2d353b","text":"#d3c6aa","muted":"#859289","radius":8}
+  {"name":"tokyonight","accent":"#7aa2f7","surface":"#1a1b26","text":"#c0caf5","muted":"#565f89","radius":10,"bg":"#16161e","surfaceAlt":"#24283b","surfaceElevated":"#2a2f45","textDim":"#a9b1d6","accentText":"#16161e","error":"#f7768e","success":"#9ece6a","warning":"#e0af68"},
+  {"name":"dracula","accent":"#bd93f9","surface":"#282a36","text":"#f8f8f2","muted":"#6272a4","radius":10,"bg":"#21222c","surfaceAlt":"#343746","surfaceElevated":"#44475a","textDim":"#d5d8e8","accentText":"#282a36","error":"#ff5555","success":"#50fa7b","warning":"#f1fa8c"},
+  {"name":"catppuccin","accent":"#cba6f7","surface":"#1e1e2e","text":"#cdd6f4","muted":"#6c7086","radius":10,"bg":"#11111b","surfaceAlt":"#313244","surfaceElevated":"#45475a","textDim":"#bac2de","accentText":"#1e1e2e","error":"#f38ba8","success":"#a6e3a1","warning":"#f9e2af"},
+  {"name":"gruvbox","accent":"#fabd2f","surface":"#282828","text":"#ebdbb2","muted":"#928374","radius":8,"bg":"#1d2021","surfaceAlt":"#3c3836","surfaceElevated":"#504945","textDim":"#d5c4a1","accentText":"#282828","error":"#fb4934","success":"#b8bb26","warning":"#fabd2f"},
+  {"name":"nord","accent":"#88c0d0","surface":"#2e3440","text":"#eceff4","muted":"#93a1b8","radius":10,"bg":"#242933","surfaceAlt":"#3b4252","surfaceElevated":"#434c5e","textDim":"#d8dee9","accentText":"#2e3440","error":"#bf616a","success":"#a3be8c","warning":"#ebcb8b"},
+  {"name":"everforest","accent":"#a7c080","surface":"#2d353b","text":"#d3c6aa","muted":"#859289","radius":10,"bg":"#232a2e","surfaceAlt":"#3a454c","surfaceElevated":"#4a565e","textDim":"#e6d5a7","accentText":"#2d353b","error":"#e67e80","success":"#83c092","warning":"#dbbc7f"}
 ]

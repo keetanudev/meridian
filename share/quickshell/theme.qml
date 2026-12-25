@@ -18,24 +18,24 @@ QtObject {
     readonly property bool reduceMotion: Quickshell.env("MER_REDUCE_MOTION") === "1"
 
     // ---------------------------------------------------------- color
-    // Mutable palette tokens: the Phase 5 picker previews by assigning
-    // these through applyTokens(), so every consumer's ColorAnimation
-    // on Theme.* fires (liquid crossfade) instead of snapping.
-    readonly property color bg: "#16161e"              // app/screen backdrop
+    // Mutable palette tokens: committed palette from
+    // ~/.config/meridian/theme.state is applied at shell startup
+    // (shell.qml); the Phase 5 picker previews via applyTokens().
+    property color bg: "#16161e"              // app/screen backdrop
     property color surface: "#1a1b26"                   // panels/bar/cards
-    readonly property color surfaceAlt: "#24283b"       // inputs, tracks
-    readonly property color surfaceElevated: "#2a2f45"  // hover/select
+    property color surfaceAlt: "#24283b"       // inputs, tracks
+    property color surfaceElevated: "#2a2f45"  // hover/select
     readonly property color border: "#14ffffff"         // 8% white
     readonly property color borderStrong: "#29ffffff"   // 16% white
     property color text: "#c0caf5"
-    readonly property color textDim: "#a9b1d6"
+    property color textDim: "#a9b1d6"
     property color muted: "#565f89"                     // captions/empty
     property color accent: "#7aa2f7"
-    readonly property color accentDim: Qt.rgba(accent.r, accent.g, accent.b, 0.2)
-    readonly property color accentText: "#16161e"       // on accent
-    readonly property color error: "#f7768e"
-    readonly property color success: "#9ece6a"
-    readonly property color warning: "#e0af68"
+    property color accentDim: "#7aa2f733"               // accent @20%
+    property color accentText: "#16161e"       // on accent
+    property color error: "#f7768e"
+    property color success: "#9ece6a"
+    property color warning: "#e0af68"
     readonly property color shadow: "#00000066"
 
     // Effective aliases: what the running shell is actually showing
@@ -46,29 +46,60 @@ QtObject {
     readonly property color effectiveMuted: muted
 
     // Apply a palette (theme.state or a picker preview). Only the
-    // fields present are changed, so partial previews are safe.
+    // fields present are changed, so partial previews and old-format
+    // theme.state files are safe. accentDim derives from accent when
+    // it is not supplied explicitly.
     function applyTokens(tokens) {
         if (!tokens)
             return;
-        if (tokens.accent !== undefined)
-            accent = tokens.accent;
+        if (tokens.bg !== undefined)
+            bg = tokens.bg;
         if (tokens.surface !== undefined)
             surface = tokens.surface;
+        if (tokens.surfaceAlt !== undefined)
+            surfaceAlt = tokens.surfaceAlt;
+        if (tokens.surfaceElevated !== undefined)
+            surfaceElevated = tokens.surfaceElevated;
         if (tokens.text !== undefined)
             text = tokens.text;
+        if (tokens.textDim !== undefined)
+            textDim = tokens.textDim;
         if (tokens.muted !== undefined)
             muted = tokens.muted;
+        if (tokens.accent !== undefined)
+            accent = tokens.accent;
+        if (tokens.accentDim !== undefined)
+            accentDim = tokens.accentDim;
+        else if (tokens.accent !== undefined)
+            accentDim = Qt.rgba(accent.r, accent.g, accent.b, 0.2);
+        if (tokens.accentText !== undefined)
+            accentText = tokens.accentText;
+        if (tokens.error !== undefined)
+            error = tokens.error;
+        if (tokens.success !== undefined)
+            success = tokens.success;
+        if (tokens.warning !== undefined)
+            warning = tokens.warning;
         if (tokens.radius !== undefined)
             radius = tokens.radius;
     }
 
-    // Restore the built-in baseline palette.
+    // Restore the built-in baseline (TokyoNight) palette.
     function resetTokens() {
+        bg = "#16161e";
         surface = "#1a1b26";
+        surfaceAlt = "#24283b";
+        surfaceElevated = "#2a2f45";
         text = "#c0caf5";
+        textDim = "#a9b1d6";
         muted = "#565f89";
         accent = "#7aa2f7";
-        radius = 8;
+        accentDim = "#7aa2f733";
+        accentText = "#16161e";
+        error = "#f7768e";
+        success = "#9ece6a";
+        warning = "#e0af68";
+        radius = 10;
     }
 
 
@@ -81,10 +112,13 @@ QtObject {
     readonly property int space6: 24
 
     // ---------------------------------------------------------- radius
-    readonly property int radiusPanel: 10
-    readonly property int radiusRow: 8
+    // Effective radius is the legacy `radius` property below
+    // (default 10, palette-driven): panel = radius, row = radius-2,
+    // chip = radius-4 (clamped >= 0), so the default tiers are 10/8/6.
+    readonly property int radiusPanel: radius
+    readonly property int radiusRow: Math.max(0, radius - 2)
     readonly property int radiusPill: 999
-    readonly property int radiusChip: 6
+    readonly property int radiusChip: Math.max(0, radius - 4)
 
     // ------------------------------------------------------ typography
     readonly property string fontFamily: "JetBrainsMono Nerd Font,Adwaita Mono,monospace"
@@ -92,7 +126,7 @@ QtObject {
     readonly property int typeSmall: 11
     readonly property int typeEmphasis: 13
     readonly property int typeLockClock: 72
-    readonly property int iconSize: 14
+    readonly property int iconSize: 16
     readonly property int iconSizeHeader: 18
 
     // ---------------------------------------------------------- motion
@@ -111,7 +145,7 @@ QtObject {
 
     // ------------------------------------------------ legacy aliases
     readonly property int barHeight: 24
-    property int radius: 8
+    property int radius: 10
     readonly property color surfaceColor: surface
     readonly property color textColor: text
     readonly property color accentColor: accent

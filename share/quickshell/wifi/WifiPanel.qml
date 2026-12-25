@@ -205,6 +205,45 @@ PanelWindow {
         }
     }
 
+
+    // Exit choreography: requestClose() runs the card exit animation
+    // (PanelCard `open=false`, Theme.motionFast/curveExit) and only
+    // then unmaps the surface. Instant under MER_REDUCE_MOTION=1.
+    property bool closing: false
+
+    Timer {
+        id: closeTimer
+        interval: Theme.motionFast
+        running: false
+        repeat: false
+        onTriggered: {
+            root.visible = false;
+            root.closing = false;
+            card.open = true;
+        }
+    }
+
+    function requestClose(instant) {
+        if (!root.visible)
+            return;
+        if (instant || Theme.reduceMotion) {
+            closeTimer.stop();
+            root.closing = false;
+            card.open = true;
+            root.visible = false;
+            return;
+        }
+        root.closing = true;
+        card.open = false;
+        closeTimer.restart();
+    }
+
+    function cancelClose() {
+        closeTimer.stop();
+        root.closing = false;
+        card.open = true;
+    }
+
     anchors.top: true
     anchors.bottom: true
     anchors.left: true
@@ -231,11 +270,10 @@ PanelWindow {
         id: card
         anchors.top: parent.top
         anchors.right: parent.right
-        anchors.topMargin: 4
+        anchors.topMargin: Theme.space2  // 8px below bar (layer anchor already clears its 24px exclusive zone)
         anchors.rightMargin: Theme.space2
         title: "Wi-Fi"
         icon: "󰖩"
-        open: root.visible
         maxHeight: root.height * 0.6
 
         // ------------------------------------------------ radio row

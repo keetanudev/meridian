@@ -19,6 +19,50 @@ ShellRoot {
     // the lock Loader has activated.
     property bool lockPending: false
 
+    // Committed theme (P0): applied at startup from
+    // ~/.config/meridian/theme.state (key=value, full token set;
+    // old-format files with only accent/surface/text/muted/radius
+    // also apply). Missing/invalid file leaves TokyoNight defaults.
+    readonly property string themeStatePath: (Quickshell.env("MERIDIAN_STATE_DIR")
+        || ((Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config")) + "/meridian"))
+        + "/theme.state"
+
+    FileView {
+        id: committedThemeFile
+        path: shellRoot.themeStatePath
+        blockLoading: true
+        printErrors: false
+    }
+
+    function applyCommittedTheme() {
+        var txt = committedThemeFile.text();
+        if (!txt) {
+            console.log("meridian-theme: no committed theme state, using defaults");
+            return;
+        }
+        var tokens = {};
+        var lines = String(txt).split("\n");
+        for (var i = 0; i < lines.length; i++) {
+            var eq = lines[i].indexOf("=");
+            if (eq > 0) {
+                var key = lines[i].slice(0, eq).trim();
+                var val = lines[i].slice(eq + 1).trim();
+                if (key === "radius")
+                    tokens.radius = parseInt(val);
+                else if (key !== "name")
+                    tokens[key] = val;
+            }
+        }
+        if (tokens.accent === undefined && tokens.surface === undefined) {
+            console.log("meridian-theme: committed theme state has no palette tokens, using defaults");
+            return;
+        }
+        Theme.applyTokens(tokens);
+        console.log("meridian-theme: applied committed theme from " + shellRoot.themeStatePath);
+    }
+
+    Component.onCompleted: applyCommittedTheme()
+
     // Phase 2: notification server enabled unless MER_NO_NOTIFY=1
     // (tests/rollback switch, see docs/phase2.md).
     readonly property bool notifyEnabled: Quickshell.env("MER_NO_NOTIFY") !== "1"
@@ -41,14 +85,16 @@ ShellRoot {
     // Only one dropdown may be open at a time: opening one closes the
     // others (clicking the same icon still toggles it shut).
     function closeOtherPanels(keep) {
+        // Instant hide when another panel opens, so a still-running
+        // exit animation can never race the panel taking focus.
         if (keep !== "wifi" && wifiLoader.item)
-            wifiLoader.item.hidePanel();
+            wifiLoader.item.hidePanel(true);
         if (keep !== "bt" && btLoader.item)
-            btLoader.item.hidePanel();
+            btLoader.item.hidePanel(true);
         if (keep !== "power" && powerLoader.item)
-            powerLoader.item.hidePanel();
+            powerLoader.item.hidePanel(true);
         if (keep !== "picker" && pickerLoader.item)
-            pickerLoader.item.cancelAndClose();
+            pickerLoader.item.cancelAndClose(true);
     }
 
     // Picker is one lazy surface; the first IPC open activates it.
@@ -212,6 +258,18 @@ ShellRoot {
         }
 
         function onBatClicked() {
+            shellRoot.closeOtherPanels("power");
+            if (powerLoader.item)
+                powerLoader.item.togglePanel();
+        }
+
+        function onVolumeClicked() {
+            shellRoot.closeOtherPanels("power");
+            if (powerLoader.item)
+                powerLoader.item.togglePanel();
+        }
+
+        function onPowerClicked() {
             shellRoot.closeOtherPanels("power");
             if (powerLoader.item)
                 powerLoader.item.togglePanel();

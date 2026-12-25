@@ -7,10 +7,10 @@ import ".."
 // `maxHeight`. Children declared on the card land in the content
 // column in order.
 //
-// `open` drives the enter choreography (fade + 0.96 scale from the
-// top edge). Closing is driven by the owning PanelWindow's visible
-// state; the lazy layer surface unmaps immediately (M19), so the
-// exit curve is applied to the card but the surface teardown wins.
+// `open` drives enter (fade + 0.97 scale from the top edge,
+// Theme.motionBase/curveEnter) and exit (Theme.motionFast/
+// curveExit). Owners keep the surface mapped during exit via
+// requestClose() and only then set visible=false.
 Rectangle {
     id: root
 
@@ -20,7 +20,7 @@ Rectangle {
     property int padding: 14
     property int contentSpacing: Theme.space2
     property int maxHeight: 100000
-    property color borderColor: Theme.border
+    property color borderColor: Theme.borderStrong
     property bool open: true
 
     default property alias contentData: contentColumn.data
@@ -32,13 +32,13 @@ Rectangle {
     width: 340
     implicitHeight: padding * 2 + headerHeight + dividerHeight + flick.height
     height: implicitHeight
-    radius: Theme.radiusPanel
+    radius: Theme.radius
     color: Theme.surface
     border.width: 1
     border.color: borderColor
 
     opacity: open ? 1 : 0
-    scale: open ? 1 : 0.96
+    scale: open ? 1 : 0.97
     transformOrigin: Item.Top
 
     Behavior on opacity {
@@ -54,6 +54,17 @@ Rectangle {
             easing.type: Easing.Bezier
             easing.bezierCurve: root.open ? Theme.curveEnter : Theme.curveExit
         }
+    }
+
+    // Cheap elevation: offset shadow tint behind the card (no blur, M3).
+    Rectangle {
+        x: 0
+        y: 3
+        width: root.width
+        height: root.height
+        radius: root.radius
+        color: Theme.shadow
+        z: -1
     }
 
     Column {

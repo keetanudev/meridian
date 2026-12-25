@@ -204,8 +204,16 @@ Item {
         if (!panelLoader.active)
             panelLoader.active = true;
         if (panelLoader.item) {
-            panelLoader.item.visible = !panelLoader.item.visible;
-            if (panelLoader.item.visible) {
+            var it = panelLoader.item;
+            if (it.visible && !it.closing) {
+                if (it.requestClose)
+                    it.requestClose();
+                else
+                    it.visible = false;
+            } else {
+                if (it.cancelClose)
+                    it.cancelClose();
+                it.visible = true;
                 refreshBrightness();
                 refreshProfiles();
                 panelOpened();
@@ -215,9 +223,13 @@ Item {
 
     signal panelOpened()
 
-    function hidePanel() {
-        if (panelLoader.item)
-            panelLoader.item.visible = false;
+    function hidePanel(instant) {
+        if (panelLoader.item) {
+            if (panelLoader.item.requestClose)
+                panelLoader.item.requestClose(instant);
+            else
+                panelLoader.item.visible = false;
+        }
     }
 
     Loader {
@@ -256,7 +268,7 @@ Item {
                 if (root.audio)
                     root.audio.volume = level;
             }
-            onCloseRequested: panelLoader.item.visible = false
+            onCloseRequested: root.hidePanel()
         }
     }
 

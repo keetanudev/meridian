@@ -65,7 +65,10 @@ PanelWindow {
         } catch (e) {
         }
         return [{ name: "tokyonight", accent: "#7aa2f7", surface: "#1a1b26",
-                  text: "#c0caf5", muted: "#565f89", radius: 8 }];
+                  text: "#c0caf5", muted: "#565f89", radius: 10,
+                  bg: "#16161e", surfaceAlt: "#24283b", surfaceElevated: "#2a2f45",
+                  textDim: "#a9b1d6", accentText: "#16161e", error: "#f7768e",
+                  success: "#9ece6a", warning: "#e0af68" }];
     }
 
     function paletteByName(name) {
@@ -76,12 +79,32 @@ PanelWindow {
         return null;
     }
 
+    // Full token set carried by palettes.json / theme.state.
+    readonly property var tokenKeys: ["accent", "surface", "text", "muted",
+        "bg", "surfaceAlt", "surfaceElevated", "textDim", "accentText",
+        "error", "success", "warning"]
+
     function tokensOf(palette) {
         if (!palette)
             return ({});
-        return ({ accent: palette.accent, surface: palette.surface,
-                  text: palette.text, muted: palette.muted,
-                  radius: palette.radius !== undefined ? palette.radius : 8 });
+        var out = ({});
+        for (var i = 0; i < tokenKeys.length; i++) {
+            var k = tokenKeys[i];
+            if (palette[k] !== undefined)
+                out[k] = palette[k];
+        }
+        out.radius = palette.radius !== undefined ? palette.radius : 10;
+        return out;
+    }
+
+    function tokensFromState(st) {
+        var out = {};
+        for (var k in st) {
+            if (k === "name")
+                continue;
+            out[k] = (k === "radius") ? parseInt(st[k]) : st[k];
+        }
+        return out;
     }
 
     function setRows(arr) {
@@ -140,9 +163,7 @@ PanelWindow {
         var st = parseState(themeStateFile.text());
         committedThemeName = st.name || "tokyonight";
         if (st.accent !== undefined) {
-            committedTokens = ({ accent: st.accent, surface: st.surface,
-                                  text: st.text, muted: st.muted,
-                                  radius: parseInt(st.radius || "8") });
+            committedTokens = tokensFromState(st);
         } else {
             committedTokens = tokensOf(paletteByName("tokyonight"));
             Theme.resetTokens();
@@ -196,9 +217,15 @@ PanelWindow {
         if (m !== "theme" && m !== "wallpaper" && m !== "cursor" && m !== "bar")
             return;
         if (visible && mode === m) {
-            cancelAndClose();
+            // Rapid re-open while the exit animation runs: cancel it.
+            if (closing)
+                cancelClose();
+            else
+                cancelAndClose();
             return;
         }
+        if (closing)
+            cancelClose();
         if (visible)
             cancelPreview();
         mode = m;
@@ -221,12 +248,12 @@ PanelWindow {
     }
 
     function close() {
-        visible = false;
+        requestClose();
     }
 
-    function cancelAndClose() {
+    function cancelAndClose(instant) {
         cancelPreview();
-        close();
+        requestClose(instant);
     }
 
     function ensureVisible() {
@@ -285,6 +312,45 @@ PanelWindow {
         statusText = "Applying…";
         statusError = false;
         commitProc.running = true;
+    }
+
+
+    // Exit choreography: requestClose() runs the card exit animation
+    // (PanelCard `open=false`, Theme.motionFast/curveExit) and only
+    // then unmaps the surface. Instant under MER_REDUCE_MOTION=1.
+    property bool closing: false
+
+    Timer {
+        id: closeTimer
+        interval: Theme.motionFast
+        running: false
+        repeat: false
+        onTriggered: {
+            root.visible = false;
+            root.closing = false;
+            card.open = true;
+        }
+    }
+
+    function requestClose(instant) {
+        if (!root.visible)
+            return;
+        if (instant || Theme.reduceMotion) {
+            closeTimer.stop();
+            root.closing = false;
+            card.open = true;
+            root.visible = false;
+            return;
+        }
+        root.closing = true;
+        card.open = false;
+        closeTimer.restart();
+    }
+
+    function cancelClose() {
+        closeTimer.stop();
+        root.closing = false;
+        card.open = true;
     }
 
     anchors.top: true
@@ -455,11 +521,10 @@ PanelWindow {
         id: card
         anchors.top: parent.top
         anchors.right: parent.right
-        anchors.topMargin: 4
+        anchors.topMargin: Theme.space2  // 8px below bar (layer anchor already clears its 24px exclusive zone)
         anchors.rightMargin: Theme.space2
         width: 360
         title: root.modeTitle
-        open: root.visible
         maxHeight: Math.min(root.height * 0.6, 12 * 40 + 120)
 
         Repeater {
