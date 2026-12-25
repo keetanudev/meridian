@@ -333,10 +333,25 @@ else
 fi
 
 # --- 9. no live deploy -------------------------------------------------------------------
-if [[ ! -e $HOME/.config/meridian ]]; then
+# Dev mode must not deploy repo files into ~/.config/meridian. Phase 5+
+# legitimately writes picker state there, so allow state entries only and
+# fail on anything else (share/, bin/, components/, or any other entry).
+deploy_dir="$HOME/.config/meridian"
+if [[ ! -e $deploy_dir ]]; then
     pass "~/.config/meridian not created (dev mode only, no live deploy)"
 else
-    fail "~/.config/meridian not created (dev mode only, no live deploy)"
+    bad_entries=""
+    for entry in $(find "$deploy_dir" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null); do
+        case "$entry" in
+            theme.state|wallpaper.state|cursor.state|bar.state|hyprpaper.conf|widgets|themes) ;;
+            *) bad_entries="$bad_entries $entry" ;;
+        esac
+    done
+    if [[ -z $bad_entries ]]; then
+        pass "~/.config/meridian holds state files only (no repo deploy in dev mode)"
+    else
+        fail "~/.config/meridian holds unexpected entries (repo deploy in dev mode?):$bad_entries"
+    fi
 fi
 
 printf 'phase1a: %d passed, %d failed\n' "$PASS_N" "$FAIL_N"
