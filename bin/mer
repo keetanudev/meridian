@@ -479,8 +479,32 @@ theme_apply() { # name
     printf 'note: reopen the picker to apply it live to the running shell\n'
 }
 
+wallpaper_monitor() {
+    local hc=${MER_HYPRCTL:-hyprctl} mon=""
+    if have "$hc"; then
+        mon=$("$hc" monitors -j 2>/dev/null | python3 -c 'import json,sys
+try:
+    d=json.load(sys.stdin)
+    print((d[0].get("name","") if isinstance(d,list) and d else ""))
+except Exception:
+    pass
+' 2>/dev/null) || mon=""
+    fi
+    printf '%s' "$mon"
+}
+
+wallpaper_listactive_ok() {
+    local hc=${MER_HYPRCTL:-hyprctl} out
+    have "$hc" || return 1
+    out=$("$hc" hyprpaper listactive 2>/dev/null) || return 1
+    [[ -n $out ]] || return 1
+    # Specific IPC failure text means not ready (do not match on monitor names).
+    printf '%s' "$out" | grep -qi 'invalid hyprpaper request\|failed to connect\|no hyprpaper running\|can.t send' && return 1
+    return 0
+}
+
 wallpaper_apply() { # path
-    local path=$1 abs hp_bin conf pidfile old_pid
+    local path=$1 abs hp_bin hc conf pidfile mon i out
     [[ -f $path ]] || { printf 'mer wallpaper: not a file: %s\n' "$path" >&2; return 2; }
     abs=$(readlink -f -- "$path") || return 1
     write_state "$(state_dir)/wallpaper.state" "path=$abs" || {
@@ -488,31 +512,117 @@ wallpaper_apply() { # path
         return 1
     }
     hp_bin=${MER_HYRPRAPER:-hyprpaper}
+    hc=${MER_HYPRCTL:-hyprctl}
     if ! have "$hp_bin"; then
         printf 'mer wallpaper: hyprpaper is not installed; state saved but wallpaper not applied\n' >&2
         return 1
     fi
+    mon=$(wallpaper_monitor)
     conf="$(state_dir)/hyprpaper.conf"
     mkdir -p "$(dirname "$conf")" "$(runtime_dir)" || return 1
     {
-        printf 'preload = %s\n' "$abs"
-        printf 'wallpaper = *, %s\n' "$abs"
+        printf 'wallpaper {\n'
+        printf '    monitor = %s\n' "$mon"
+        printf '    path = %s\n' "$abs"
+        printf '    fit_mode = cover\n'
+        printf '}\n'
     } > "$conf" || return 1
+
+    if ! have "$hc"; then
+        printf 'mer wallpaper: hyprctl not found; state/config saved but wallpaper not applied\n' >&2
+        return 1
+    fi
+
     pidfile="$(runtime_dir)/hyprpaper.pid"
+    local hp_running=0 old_pid=""
     if [[ -r $pidfile ]]; then
         old_pid=$(tr -d '[:space:]' < "$pidfile")
         if [[ $old_pid =~ ^[0-9]+$ ]] && kill -0 "$old_pid" 2>/dev/null; then
-            kill "$old_pid" 2>/dev/null || true
+            hp_running=1
         fi
     fi
-    nohup "$hp_bin" -c "$conf" >/dev/null 2>&1 &
-    printf '%s\n' "$!" > "$pidfile"
-    sleep 0.3
-    if ! kill -0 "$(cat "$pidfile")" 2>/dev/null; then
-        printf 'mer wallpaper: hyprpaper failed to start with %s\n' "$conf" >&2
+    if [[ $hp_running -eq 0 ]] && pgrep -x "${hp_bin##*/}" >/dev/null 2>&1; then
+        hp_running=1
+    fi
+
+    if [[ $hp_running -eq 1 ]]; then
+        # Already running: IPC only (no restart). Wait briefly for readiness.
+        local ready=0
+        for i in $(seq 1 50); do
+            if wallpaper_listactive_ok; then ready=1; break; fi
+            sleep 0.1
+        done
+        if [[ $ready -ne 1 ]]; then
+            # Running but IPC socket unresponsive (stale/broken instance).
+            # Restart so we can apply via a healthy hyprpaper.
+            printf 'mer wallpaper: hyprpaper running but not responding; restarting\n' >&2
+            if [[ -n $old_pid && $old_pid =~ ^[0-9]+$ ]] && kill -0 "$old_pid" 2>/dev/null; then
+                kill "$old_pid" 2>/dev/null || true
+            else
+                pkill -x "${hp_bin##*/}" 2>/dev/null || true
+            fi
+            sleep 0.2
+            # Remove stale hyprpaper socket if present (dead listener).
+            local sig=${HYPRLAND_INSTANCE_SIGNATURE:-}
+            if [[ -n $sig ]]; then
+                local sock="${XDG_RUNTIME_DIR:-$(runtime_base)}/hypr/$sig/.hyprpaper.sock"
+                [[ -S $sock ]] && rm -f "$sock"
+            fi
+            hp_running=0
+        fi
+    fi
+    if [[ $hp_running -eq 0 ]]; then
+        # Not running (or restarted above): start, wait for listactive, then apply.
+        ( exec 9>&- 2>/dev/null; exec nohup "$hp_bin" -c "$conf" ) </dev/null >/dev/null 2>&1 &
+        printf '%s\n' "$!" > "$pidfile"
+        local ready=0
+        for i in $(seq 1 50); do
+            if wallpaper_listactive_ok; then ready=1; break; fi
+            sleep 0.1
+        done
+        if [[ $ready -ne 1 ]]; then
+            printf 'mer wallpaper: hyprpaper did not become ready (config written: %s)\n' "$conf" >&2
+            return 1
+        fi
+    fi
+
+    # Apply via IPC. Spec form is empty monitor (fallback): ',<abs>,cover'
+    # (never `*`). On this machine's hyprpaper 0.8.5 that form returns rc=0
+    # but is silently ignored (verified live 2026-12-23/25: listactive
+    # unchanged), so verify with listactive and retry with the detected
+    # monitor name, which 0.8.5 honours. No preload/unload/listloaded.
+    wallpaper_verify() { # abs -> 0 if listactive confirms (bounded retry)
+        local want=$1 i o
+        for i in $(seq 1 20); do
+            o=$("$hc" hyprpaper listactive 2>/dev/null || true)
+            if printf '%s' "$o" | grep -Fq "$want"; then return 0; fi
+            sleep 0.1
+        done
+        return 1
+    }
+    local applied_mon="<fallback>"
+    if ! "$hc" hyprpaper wallpaper ",$abs,cover" >/dev/null 2>&1; then
+        printf 'mer wallpaper: hyprctl hyprpaper wallpaper IPC failed\n' >&2
         return 1
     fi
-    printf 'wallpaper: applied %s\n' "$abs"
+    if ! wallpaper_verify "$abs"; then
+        if [[ -z $mon ]]; then
+            out=$("$hc" hyprpaper listactive 2>/dev/null || true)
+            printf 'mer wallpaper: applied IPC but listactive did not confirm path (listactive: %s)\n' "$out" >&2
+            return 1
+        fi
+        if ! "$hc" hyprpaper wallpaper "$mon,$abs,cover" >/dev/null 2>&1; then
+            printf 'mer wallpaper: hyprctl hyprpaper wallpaper IPC failed\n' >&2
+            return 1
+        fi
+        applied_mon=$mon
+        if ! wallpaper_verify "$abs"; then
+            out=$("$hc" hyprpaper listactive 2>/dev/null || true)
+            printf 'mer wallpaper: applied IPC but listactive did not confirm path (listactive: %s)\n' "$out" >&2
+            return 1
+        fi
+    fi
+    printf 'wallpaper: applied %s (monitor=%s)\n' "$abs" "$applied_mon"
 }
 
 cursor_apply() { # name

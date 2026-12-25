@@ -131,45 +131,163 @@ fi
 # ------------------------------------------------------------------ 5. cursor
 cat > "$TMPROOT/mock-hyprctl" <<'EOF'
 #!/bin/sh
-printf '%s\n' "$*" >> "${MER_MOCK_LOG:-/dev/null}"
+printf 'hyprctl %s\n' "$*" >> "${MER_MOCK_LOG:-/dev/null}"
+case "$1 $2" in
+  monitors\ -j) printf '[{"name":"eDP-1"}]\n'; exit 0 ;;
+  hyprpaper\ listactive)
+    if [ -f "${MER_MOCK_HP_READY:-}" ]; then
+      if [ -f "${MER_MOCK_HP_APPLIED:-}" ]; then
+        printf 'eDP-1 = %s\n' "$(cat "${MER_MOCK_HP_APPLIED}")"
+      else
+        printf 'eDP-1 = \n'
+      fi
+      exit 0
+    fi
+    printf 'no hyprpaper running\n' >&2; exit 1 ;;
+  hyprpaper\ wallpaper)
+    # Emulate hyprpaper 0.8.5 on this machine: empty monitor (',path,cover')
+    # returns rc=0 but is silently ignored; explicit monitor is honoured.
+    case "$3" in
+      ,*) ;;
+      *) printf '%s\n' "$3" > "${MER_MOCK_HP_APPLIED:-/tmp/_hp_applied}" ;;
+    esac
+    exit 0 ;;
+esac
 exit 0
 EOF
 chmod +x "$TMPROOT/mock-hyprctl"
 if MER_HYPRCTL="$TMPROOT/mock-hyprctl" "$MER_BIN" cursor TestTheme >"$TMPROOT/c1.out" 2>&1 \
    && grep -q '^name=TestTheme$' "$STATE/cursor.state" \
-   && grep -q '^setcursor TestTheme 24$' "$LOG"; then
+   && grep -q '^hyprctl setcursor TestTheme 24$' "$LOG"; then
     pass "CLI cursor calls hyprctl setcursor and writes cursor.state"
 else
     fail "CLI cursor calls hyprctl setcursor and writes cursor.state"; cat "$TMPROOT/c1.out"
 fi
 
 # ------------------------------------------------------------------ 6. wallpaper
+export MER_MOCK_HP_READY="$TMPROOT/hp-ready"
+export MER_MOCK_HP_APPLIED="$TMPROOT/hp-applied"
+rm -f "$MER_MOCK_HP_READY" "$MER_MOCK_HP_APPLIED"
 cat > "$TMPROOT/mock-hyprpaper" <<'EOF'
 #!/bin/sh
 printf 'hyprpaper %s\n' "$*" >> "${MER_MOCK_LOG:-/dev/null}"
+: > "${MER_MOCK_HP_READY:-/tmp/_hp_ready}"
 exec sleep 300
 EOF
 chmod +x "$TMPROOT/mock-hyprpaper"
 printf 'x' > "$WALLDIR/wall.png"
-sleep 300 &
-OLD_PID=$!
-printf '%s\n' "$OLD_PID" > "$RUNTIME/meridian/hyprpaper.pid"
-if MER_HYRPRAPER="$TMPROOT/mock-hyprpaper" "$MER_BIN" wallpaper "$WALLDIR/wall.png" >"$TMPROOT/w1.out" 2>&1; then
+ABS_WALL=$(readlink -f "$WALLDIR/wall.png")
+
+# Case A: not running -> start, wait for listactive, then IPC.
+rm -f "$RUNTIME/meridian/hyprpaper.pid"
+if MER_HYRPRAPER="$TMPROOT/mock-hyprpaper" MER_HYPRCTL="$TMPROOT/mock-hyprctl" \
+   "$MER_BIN" wallpaper "$WALLDIR/wall.png" >"$TMPROOT/w1.out" 2>&1; then
     NEW_PID=$(cat "$RUNTIME/meridian/hyprpaper.pid" 2>/dev/null)
-    if grep -q "^path=$(readlink -f "$WALLDIR/wall.png")$" "$STATE/wallpaper.state" \
-       && grep -q "preload = $(readlink -f "$WALLDIR/wall.png")" "$STATE/hyprpaper.conf" \
-       && grep -q 'hyprpaper -c' "$LOG" \
-       && ! kill -0 "$OLD_PID" 2>/dev/null && kill -0 "$NEW_PID" 2>/dev/null; then
-        pass "CLI wallpaper writes state+conf and restarts hyprpaper (old killed, new started with -c)"
+    if grep -q "^path=$ABS_WALL$" "$STATE/wallpaper.state" \
+       && grep -q '^wallpaper {' "$STATE/hyprpaper.conf" \
+       && grep -q 'monitor = eDP-1' "$STATE/hyprpaper.conf" \
+       && grep -q "^    path = $ABS_WALL$" "$STATE/hyprpaper.conf" \
+       && grep -q 'fit_mode = cover' "$STATE/hyprpaper.conf" \
+       && ! grep -q '^preload = ' "$STATE/hyprpaper.conf" \
+       && ! grep -q '^wallpaper = ' "$STATE/hyprpaper.conf" \
+       && grep -q "hyprpaper -c $STATE/hyprpaper.conf" "$LOG" \
+       && grep -Fq "hyprctl hyprpaper wallpaper ,$ABS_WALL,cover" "$LOG" \
+       && grep -Fq "hyprctl hyprpaper wallpaper eDP-1,$ABS_WALL,cover" "$LOG" \
+       && grep -q 'hyprctl hyprpaper listactive' "$LOG" \
+       && ! grep -q 'listloaded' "$LOG" \
+       && ! grep -q 'preload' "$LOG" \
+       && ! grep -q ' unload' "$LOG" \
+       && [[ -n ${NEW_PID:-} ]] && kill -0 "$NEW_PID" 2>/dev/null; then
+        pass "CLI wallpaper (not running): block config, start+wait, IPC ',path,cover' then explicit retry, listactive verify, no preload/unload/listloaded"
     else
-        fail "CLI wallpaper writes state+conf and restarts hyprpaper (new=$NEW_PID old_alive=$(kill -0 "$OLD_PID" 2>/dev/null && echo yes || echo no))"
-        cat "$TMPROOT/w1.out"
+        fail "CLI wallpaper (not running): block config/start/wait/IPC/listactive/no-preload"
+        echo "--- conf ---"; cat "$STATE/hyprpaper.conf"
+        echo "--- log ---"; cat "$LOG"
+        echo "--- out ---"; cat "$TMPROOT/w1.out"
     fi
     [[ -n ${NEW_PID:-} ]] && kill "$NEW_PID" 2>/dev/null
 else
-    fail "CLI wallpaper with mock hyprpaper"; cat "$TMPROOT/w1.out"
+    fail "CLI wallpaper (not running) exited non-zero"; cat "$TMPROOT/w1.out"; cat "$LOG"
 fi
-kill "$OLD_PID" 2>/dev/null
+
+# Case B: already running -> IPC only (no restart).
+: > "$MER_MOCK_HP_READY"
+: > "$LOG"
+printf 'x' > "$WALLDIR/wall2.png"
+ABS_WALL2=$(readlink -f "$WALLDIR/wall2.png")
+sleep 300 &
+RUNNING_PID=$!
+printf '%s\n' "$RUNNING_PID" > "$RUNTIME/meridian/hyprpaper.pid"
+if MER_HYRPRAPER="$TMPROOT/mock-hyprpaper" MER_HYPRCTL="$TMPROOT/mock-hyprctl" \
+   "$MER_BIN" wallpaper "$WALLDIR/wall2.png" >"$TMPROOT/w2.out" 2>&1; then
+    if grep -q "^path=$ABS_WALL2$" "$STATE/wallpaper.state" \
+       && grep -q '^wallpaper {' "$STATE/hyprpaper.conf" \
+       && grep -q "^    path = $ABS_WALL2$" "$STATE/hyprpaper.conf" \
+       && ! grep -q 'hyprpaper -c' "$LOG" \
+       && grep -Fq "hyprctl hyprpaper wallpaper ,$ABS_WALL2,cover" "$LOG" \
+       && grep -Fq "hyprctl hyprpaper wallpaper eDP-1,$ABS_WALL2,cover" "$LOG" \
+       && ! grep -q 'listloaded' "$LOG" \
+       && kill -0 "$RUNNING_PID" 2>/dev/null; then
+        pass "CLI wallpaper (already running): IPC only, no restart, block config written"
+    else
+        fail "CLI wallpaper (already running): IPC only, no restart"
+        echo "--- conf ---"; cat "$STATE/hyprpaper.conf"
+        echo "--- log ---"; cat "$LOG"
+        echo "--- out ---"; cat "$TMPROOT/w2.out"
+    fi
+else
+    fail "CLI wallpaper (already running) exited non-zero"; cat "$TMPROOT/w2.out"
+fi
+kill "$RUNNING_PID" 2>/dev/null
+rm -f "$MER_MOCK_HP_READY" "$MER_MOCK_HP_APPLIED"
+
+# Case C: monitor detection fails -> empty-monitor fallback form (never `*`).
+# The nomon stub honours empty monitor (fallback-build behaviour); on a
+# 0.8.5 build that ignores empty, mer correctly fails listactive verify.
+: > "$MER_MOCK_HP_READY"
+rm -f "$MER_MOCK_HP_APPLIED"
+: > "$LOG"
+cat > "$TMPROOT/mock-hyprctl-nomon" <<'EOS'
+#!/bin/sh
+printf 'hyprctl %s\n' "$*" >> "${MER_MOCK_LOG:-/dev/null}"
+case "$1 $2" in
+  monitors\ -j) exit 1 ;;
+  hyprpaper\ listactive)
+    if [ -f "${MER_MOCK_HP_READY:-}" ]; then
+      if [ -f "${MER_MOCK_HP_APPLIED:-}" ]; then
+        printf 'unknown = %s\n' "$(cat "${MER_MOCK_HP_APPLIED}")"
+      else
+        printf 'unknown = \n'
+      fi
+      exit 0
+    fi
+    exit 1 ;;
+  hyprpaper\ wallpaper)
+    printf '%s\n' "$3" > "${MER_MOCK_HP_APPLIED:-/tmp/_hp_applied}"
+    exit 0 ;;
+esac
+exit 0
+EOS
+chmod +x "$TMPROOT/mock-hyprctl-nomon"
+sleep 300 &
+RUNNING_PID=$!
+printf '%s\n' "$RUNNING_PID" > "$RUNTIME/meridian/hyprpaper.pid"
+if MER_HYRPRAPER="$TMPROOT/mock-hyprpaper" MER_HYPRCTL="$TMPROOT/mock-hyprctl-nomon" \
+   "$MER_BIN" wallpaper "$WALLDIR/wall.png" >"$TMPROOT/w3.out" 2>&1; then
+    if grep -Fq "hyprctl hyprpaper wallpaper ,$ABS_WALL,cover" "$LOG" \
+       && ! grep -q '\*' "$STATE/hyprpaper.conf" \
+       && grep -q '^    monitor = $' "$STATE/hyprpaper.conf"; then
+        pass "CLI wallpaper (no monitor detected): empty-monitor fallback ',path,cover', never '*'"
+    else
+        fail "CLI wallpaper (no monitor detected): empty-monitor fallback"
+        echo "--- conf ---"; cat "$STATE/hyprpaper.conf"
+        echo "--- log ---"; cat "$LOG"
+    fi
+else
+    fail "CLI wallpaper (no monitor detected) exited non-zero"; cat "$TMPROOT/w3.out"
+fi
+kill "$RUNNING_PID" 2>/dev/null
+rm -f "$MER_MOCK_HP_READY" "$MER_MOCK_HP_APPLIED"
 
 rm -f "$STATE/wallpaper.state"
 rc=0
@@ -179,6 +297,91 @@ if [[ $rc -ne 0 && -f $STATE/wallpaper.state ]]; then
 else
     fail "CLI wallpaper without hyprpaper fails cleanly (rc=$rc state=$([[ -f $STATE/wallpaper.state ]] && echo yes || echo no))"
 fi
+
+# ------------------------------------------------------------------ 6b. hyprpaper autostart (mer-shell)
+cat > "$TMPROOT/mock-quickshell" <<'EOF'
+#!/bin/sh
+printf 'quickshell %s\n' "$*" >> "${MER_MOCK_LOG:-/dev/null}"
+exec sleep 300
+EOF
+chmod +x "$TMPROOT/mock-quickshell"
+cat > "$STATE/hyprpaper.conf" <<EOF
+wallpaper {
+    monitor = eDP-1
+    path = $ABS_WALL
+    fit_mode = cover
+}
+EOF
+WL_ABS=""
+if [[ -n ${WAYLAND_DISPLAY:-} ]]; then
+    case $WAYLAND_DISPLAY in
+        /*) WL_ABS=$WAYLAND_DISPLAY ;;
+        *) WL_ABS=$REAL_RUNTIME/$WAYLAND_DISPLAY ;;
+    esac
+fi
+if [[ -z $WL_ABS || ! -S $WL_ABS ]]; then
+    for _s in "$REAL_RUNTIME"/wayland-*; do
+        [[ -S $_s ]] && { WL_ABS=$_s; break; }
+    done
+fi
+as_launch() { # runtime-dir outfile -> sets AS_PID
+    local rt=$1 out=$2
+    mkdir -p "$rt/meridian"
+    XDG_RUNTIME_DIR="$rt" WAYLAND_DISPLAY="$WL_ABS" \
+    MERIDIAN_STATE_DIR="$STATE" MERIDIAN_RUNTIME_DIR="$rt/meridian" \
+    MER_HYRPRAPER="$TMPROOT/mock-hyprpaper" MER_HYPRCTL="$TMPROOT/mock-hyprctl" \
+    MER_QUICKSHELL_BIN="$TMPROOT/mock-quickshell" \
+        "$MER_SHELL" start >"$out" 2>&1 &
+    AS_PID=$!
+}
+
+# Case A: no hyprpaper running -> autostart with -c <conf>
+rm -f "$MER_MOCK_HP_READY" "$MER_MOCK_HP_APPLIED"
+: > "$LOG"
+AS_RT_A="$TMPROOT/as-rt-a"
+rm -rf "$AS_RT_A"; mkdir -p "$AS_RT_A/meridian"
+as_launch "$AS_RT_A" "$TMPROOT/as-a.out"
+sleep 2
+AS_HP_PID=$(cat "$AS_RT_A/meridian/hyprpaper.pid" 2>/dev/null)
+if grep -q "hyprpaper -c $STATE/hyprpaper.conf" "$LOG" \
+   && [[ -n ${AS_HP_PID:-} ]] && kill -0 "$AS_HP_PID" 2>/dev/null \
+   && kill -0 "$AS_PID" 2>/dev/null \
+   && grep -q 'hyprctl hyprpaper listactive' "$LOG"; then
+    pass "autostart (not running): mer-shell starts hyprpaper -c <conf>, pid recorded, listactive awaited"
+else
+    fail "autostart (not running): mer-shell starts hyprpaper -c <conf>"
+    echo "--- log ---"; cat "$LOG" 2>/dev/null
+    echo "--- out ---"; cat "$TMPROOT/as-a.out" 2>/dev/null
+fi
+[[ -n ${AS_HP_PID:-} ]] && kill "$AS_HP_PID" 2>/dev/null
+kill "$AS_PID" 2>/dev/null
+wait "$AS_PID" 2>/dev/null
+
+# Case B: hyprpaper already running -> no start
+: > "$MER_MOCK_HP_READY"
+rm -f "$MER_MOCK_HP_APPLIED"
+: > "$LOG"
+AS_RT_B="$TMPROOT/as-rt-b"
+rm -rf "$AS_RT_B"; mkdir -p "$AS_RT_B/meridian"
+sleep 300 &
+AS_RUNNING_PID=$!
+printf '%s\n' "$AS_RUNNING_PID" > "$AS_RT_B/meridian/hyprpaper.pid"
+as_launch "$AS_RT_B" "$TMPROOT/as-b.out"
+sleep 2
+if ! grep -q 'hyprpaper -c' "$LOG" \
+   && ! grep -q 'started hyprpaper' "$TMPROOT/as-b.out" \
+   && kill -0 "$AS_RUNNING_PID" 2>/dev/null \
+   && kill -0 "$AS_PID" 2>/dev/null; then
+    pass "autostart (already running): mer-shell does not start a second hyprpaper"
+else
+    fail "autostart (already running): mer-shell does not start a second hyprpaper"
+    echo "--- log ---"; cat "$LOG" 2>/dev/null
+    echo "--- out ---"; cat "$TMPROOT/as-b.out" 2>/dev/null
+fi
+kill "$AS_PID" 2>/dev/null
+wait "$AS_PID" 2>/dev/null
+kill "$AS_RUNNING_PID" 2>/dev/null
+rm -f "$MER_MOCK_HP_READY" "$MER_MOCK_HP_APPLIED"
 
 # ------------------------------------------------------------------ 7. doctor
 if "$MER_BIN" doctor 2>/dev/null | grep -q '^OK 14. theme state: dracula'; then

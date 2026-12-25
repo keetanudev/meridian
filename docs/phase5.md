@@ -8,9 +8,11 @@ PSS waiver: **+30 MB** (measured below). No `BackgroundEffect`/
 
 - `~/Pictures/Wallpapers/`: **does not exist**.
 - Cursor themes: only `/usr/share/icons/Adwaita/cursors` (63 entries).
-- `hyprpaper`: **not installed** (`command -v hyprpaper` empty), so the
-  wallpaper mode is "unavailable" on this machine (the code path is
-  implemented and mocked in tests).
+- `hyprpaper`: **v0.8.5** is installed (`hyprpaper -v` reports
+  `Hyprpaper v0.8.5`). The 0.8.x rewrite uses block-format config and
+  removed `preload=`/`wallpaper=` lines and `listloaded`; IPC fallback
+  monitor is empty (not `*`). The implementation is updated for 0.8.x and
+  mocked in tests (no live wallpaper was changed by the test suite).
 - `~/.config/meridian/`: did not exist at probe time (created on first
   picker use; `theme/wallpaper/cursor/bar.state` live there).
 - IPC handlers: `meridian-lock` (shell.qml) plus per-module
@@ -41,7 +43,7 @@ PSS waiver: **+30 MB** (measured below). No `BackgroundEffect`/
 | mode | list source | Enter commits |
 | --- | --- | --- |
 | theme | built-in palettes (+ user themes in the CLI) | `~/.config/meridian/theme.state` |
-| wallpaper | `$MER_WALLPAPER_DIR` or `~/Pictures/Wallpapers` images | `wallpaper.state` + `hyprpaper.conf` + hyprpaper restart |
+| wallpaper | `$MER_WALLPAPER_DIR` or `~/Pictures/Wallpapers` images | `wallpaper.state` + `hyprpaper.conf` + IPC apply (start hyprpaper only if not running) |
 | cursor | `$MER_ICONS_DIR` or `/usr/share/icons/*/cursors` | `hyprctl setcursor <name> 24` + `cursor.state` |
 | bar | existing bar styles (`default` only) | `bar.state` (no-op restyle) |
 
@@ -78,22 +80,61 @@ theme.state      name=<palette> accent=#rrggbb surface=#rrggbb
 wallpaper.state  path=/absolute/image
 cursor.state     name=<cursor theme>
 bar.state        style=<bar style>
-hyprpaper.conf   preload = <image>
-                 wallpaper = *, <image>
+hyprpaper.conf   wallpaper {
+                     monitor = <name|empty>
+                     path = <absolute image>
+                     fit_mode = cover
+                 }
 ```
 
 Writes are atomic (temp file + `mv`). `preview.json` lives only in the
 runtime dir.
 
-## 5. hyprpaper handling
+## 5. hyprpaper handling (0.8.x)
 
-The sketched `monitor = *, path = ..., fit_mode = cover` keys are not
-hyprpaper's config syntax, so the meridian-owned file uses the real
-syntax (`preload` + `wallpaper`). On commit the CLI kills the pid in
-`$XDG_RUNTIME_DIR/meridian/hyprpaper.pid` and starts
-`hyprpaper -c ~/.config/meridian/hyprpaper.conf`, recording the new pid.
-hyprpaper is not installed here, so this path is **UNVERIFIED live**;
-tests drive a mock binary.
+hyprpaper 0.8.0 was a rewrite; 0.8.5 is installed here. The meridian-owned
+config uses the 0.8 block format (no `preload=`/`wallpaper=` lines, no `*`):
+
+```
+wallpaper {
+    monitor = <name>   # first monitor from `hyprctl monitors -j`, or empty
+    path = /absolute/path
+    fit_mode = cover
+}
+```
+
+On commit `mer wallpaper` writes state + config, then:
+- if hyprpaper is already running (pidfile/live process): **IPC only, no
+  restart**. It waits for `hyprctl hyprpaper listactive` to respond (retry
+  0.1s, up to 5s) before applying.
+- if not running: starts `hyprpaper -c ~/.config/meridian/hyprpaper.conf`
+  (closing inherited lock fds), waits for `listactive` readiness (0.1s up to
+  5s), then applies IPC.
+
+The IPC first uses the spec fallback form with an empty monitor (never `*`):
+`hyprctl hyprpaper wallpaper ',<absolute path>,cover'`, then verifies via
+`hyprctl hyprpaper listactive` (bounded retry, ~0.1s up to 2s). On this
+machine's hyprpaper 0.8.5 the empty-monitor form returns rc=0 but is silently
+ignored (verified live: `listactive` unchanged), so when verification fails
+it retries with the detected monitor name
+(`hyprctl hyprpaper wallpaper '<monitor>,<absolute path>,cover'`) and
+verifies again; if no monitor could be detected, the empty form is the only
+attempt. `preload`/`unload`/`listloaded` are not used (listloaded is
+deprecated/invalid on 0.8.x, and preload is rejected by 0.8.5 here).
+
+Session autostart is Meridian-owned (no `~/.config/hypr` edits): on
+`mer-shell start`, `bin/mer-shell`'s `autostart_hyprpaper()` checks for
+`~/.config/meridian/hyprpaper.conf`; if present and no hyprpaper is running
+(pidfile or process), it starts `hyprpaper -c <conf>`, records
+`$XDG_RUNTIME_DIR/meridian/hyprpaper.pid`, and waits boundedly (~5s) for
+`listactive` before launching Quickshell. If hyprpaper is already running it
+does nothing. Disable with `MER_NO_HYPRPAPER_AUTOSTART=1`; binary/state
+overrides: `MER_HYRPRAPER`, `MER_HYPRCTL`, `MERIDIAN_STATE_DIR`,
+`MERIDIAN_RUNTIME_DIR` (same names as `bin/mer`). This makes the committed
+wallpaper survive reboot: the shell redraws it at session start.
+
+Monitor name is detected dynamically from `hyprctl monitors -j` (first
+monitor); falls back to empty when unavailable.
 
 ## 6. CLI
 
@@ -107,13 +148,18 @@ the committed state (wallpaper also restarts hyprpaper, cursor calls
 hyprctl). Errors are reported on stderr with non-zero status; an empty
 argument list prints the picker/usage.
 
-## 7. Tests (`tests/phase5.sh`, 23/23)
+## 7. Tests (`tests/phase5.sh`, 27/27)
 
 - `bash -n`, `qmllint` exit 0.
 - Files/IPC/lazy loader/M3 checks.
 - CLI: theme commit + unknown palette, bar commit + unknown style, cursor
-  via mock hyprctl, wallpaper via mock hyprpaper (old pid killed, new
-  started with `-c`), missing hyprpaper fails cleanly with state saved.
+  via mock hyprctl, wallpaper via mock hyprpaper/hyprctl: block-format
+  config (no preload/wallpaper=`*`), start+wait-for-listactive then IPC
+  `',path,cover'`, listactive verification, no preload/unload/listloaded;
+  already-running case applies IPC only (no restart); mer-shell autostart
+  (mock quickshell: not running -> starts hyprpaper `-c`, pid recorded and
+  listactive awaited; already running -> no second start); missing hyprpaper
+  fails cleanly with state saved.
 - Doctor: theme state OK/WARN, hyprpaper OK/WARN, stale preview WARN,
   `--clear-preview` removal.
 - QML harness (mocked dirs, `MER_REDUCE_MOTION=1`): committed palette
@@ -125,8 +171,8 @@ argument list prints the picker/usage.
   broken `Picker.qml` leaves the bar and lock IPC intact.
 - Regressions: `phase4b.sh` 15/15 (includes phase4a 15/15, phase3 15/15,
   phase2 13/13, phase1c 18/18, phase1a 14/14) and `phase4c.sh` 13/13.
-- PSS with the picker loaded: **146 MB vs ~139 MB = +7 MB**, inside the
-  +30 MB waiver.
+- PSS with the picker loaded: **~135-146 MB vs ~139 MB** (within the
+  +30 MB waiver; observed +7 MB on the earlier run, -4 MB on this run).
 
 ## 8. Rollback
 
@@ -142,8 +188,10 @@ commit or stash first if you want to keep any of it.)
 
 ## 9. Not done / UNVERIFIED
 
-- Live wallpaper switching and hyprpaper restart timing (hyprpaper absent;
-  mock-only) — **UNVERIFIED**.
+- Live wallpaper visual change on this session's real hyprpaper 0.8.5 was
+  **not re-verified by this automated run** (the suite never touches the
+  live wallpaper; it uses mocks). The config/IPC format now matches 0.8.5
+  and the mock asserts the contract. Human confirmation is still required.
 - Live cursor appearance change (only `hyprctl setcursor` was mocked) —
   **UNVERIFIED** visual.
 - Accent crossfade feel across bar/panels/lock, picker open/close feel,

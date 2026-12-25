@@ -29,6 +29,11 @@ Environment overrides:
   MER_WAYLAND_WAIT_SECONDS    Max seconds to wait for the Wayland socket
                               before launching (default 10, socket-gated)
   MER_QUICKSHELL_BIN          quickshell binary (default: from PATH)
+  MER_HYRPRAPER               hyprpaper binary for wallpaper autostart
+                              (default: hyprpaper; MER_HYPRPAPER also honoured)
+  MER_NO_HYPRPAPER_AUTOSTART  Set to 1 to disable hyprpaper autostart
+  MERIDIAN_STATE_DIR          Meridian state dir holding hyprpaper.conf
+                              (default ~/.config/meridian)
 
 The instance lock is $XDG_RUNTIME_DIR/mer-shell-instance.lock and the
 pidfile is $XDG_RUNTIME_DIR/meridian-shell.pid.
@@ -136,6 +141,70 @@ is_meridian_shell_pid() {
     [[ $cmd == *quickshell* && $cmd == *meridian* ]]
 }
 
+# ------------------------------------------------------- wallpaper autostart
+# Meridian-owned: if a committed hyprpaper.conf exists and no hyprpaper is
+# running, start it so the committed wallpaper is drawn at session start.
+# Never restarts a running hyprpaper and never blocks/fails shell start.
+state_dir() { printf '%s' "${MERIDIAN_STATE_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/meridian}"; }
+meridian_runtime_dir() { printf '%s' "${MERIDIAN_RUNTIME_DIR:-$(runtime_dir)/meridian}"; }
+
+hyprpaper_running() {
+    local pidfile="" hp_pid="" name=""
+    pidfile="$(meridian_runtime_dir)/hyprpaper.pid"
+    if [[ -r $pidfile ]]; then
+        hp_pid=$(tr -d '[:space:]' < "$pidfile" 2>/dev/null)
+        if [[ $hp_pid =~ ^[0-9]+$ ]] && kill -0 "$hp_pid" 2>/dev/null; then
+            return 0
+        fi
+    fi
+    name=${MER_HYRPRAPER:-${MER_HYPRPAPER:-hyprpaper}}
+    name=${name##*/}
+    if have pgrep; then
+        pgrep -x "$name" >/dev/null 2>&1 && return 0
+    fi
+    return 1
+}
+
+hyprpaper_listactive_ok() {
+    local hc=${MER_HYPRCTL:-hyprctl} out=""
+    have "$hc" || return 1
+    out=$("$hc" hyprpaper listactive 2>/dev/null) || return 1
+    [[ -n $out ]] || return 1
+    printf '%s' "$out" | grep -qi 'invalid hyprpaper request\|failed to connect\|no hyprpaper running\|can.t send' && return 1
+    return 0
+}
+
+autostart_hyprpaper() {
+    [[ ${MER_NO_HYPRPAPER_AUTOSTART:-0} == 1 ]] && return 0
+    local conf="" hp_bin="" pidfile="" i=0
+    conf="$(state_dir)/hyprpaper.conf"
+    [[ -f $conf ]] || return 0
+    hp_bin=${MER_HYRPRAPER:-${MER_HYPRPAPER:-hyprpaper}}
+    if ! have "$hp_bin"; then
+        printf 'mer-shell: hyprpaper not found; skipping wallpaper autostart\n' >&2
+        return 0
+    fi
+    if hyprpaper_running; then
+        printf 'mer-shell: hyprpaper already running; skipping wallpaper autostart\n' >&2
+        return 0
+    fi
+    pidfile="$(meridian_runtime_dir)/hyprpaper.pid"
+    mkdir -p -- "$(dirname "$pidfile")" 2>/dev/null || return 0
+    # Close inherited fd 9 (instance flock) so hyprpaper does not hold it.
+    ( exec 9>&- 2>/dev/null; exec nohup "$hp_bin" -c "$conf" ) </dev/null >/dev/null 2>&1 &
+    printf '%s\n' "$!" > "$pidfile" 2>/dev/null || true
+    printf 'mer-shell: started hyprpaper pid=%s (%s -c %s)\n' "$!" "$hp_bin" "$conf" >&2
+    # Bounded wait (~5s, 0.1s steps) for hyprpaper to answer listactive.
+    for i in $(seq 1 50); do
+        hyprpaper_listactive_ok && break
+        sleep 0.1 2>/dev/null || sleep 1
+    done
+    if ! hyprpaper_listactive_ok; then
+        printf 'mer-shell: warning: hyprpaper did not answer listactive within ~5s; continuing shell start\n' >&2
+    fi
+    return 0
+}
+
 cmd_status() {
     local pf pid
     pf=$(pidfile_path)
@@ -226,6 +295,14 @@ cmd_start() {
 
     if [[ $dry -eq 1 ]]; then
         printf 'mer-shell: would exec %s -n -p %s\n' "$qs" "$SHELL_QML"
+        if [[ -f $(state_dir)/hyprpaper.conf ]]; then
+            if hyprpaper_running; then
+                printf 'mer-shell: hyprpaper already running; would not autostart\n'
+            else
+                printf 'mer-shell: would exec %s -c %s (wallpaper autostart)\n' \
+                    "${MER_HYRPRAPER:-${MER_HYPRPAPER:-hyprpaper}}" "$(state_dir)/hyprpaper.conf"
+            fi
+        fi
         printf 'mer-shell: WAYLAND_DISPLAY=%s XDG_RUNTIME_DIR=%s DBUS_SESSION_BUS_ADDRESS=%s HYPRLAND_INSTANCE_SIGNATURE=%s\n' \
             "${WAYLAND_DISPLAY:-unset}" "$XDG_RUNTIME_DIR" \
             "${DBUS_SESSION_BUS_ADDRESS:-unset}" "${HYPRLAND_INSTANCE_SIGNATURE:-unset}"
@@ -276,6 +353,9 @@ cmd_start() {
         printf 'mer-shell: cannot write pidfile %s\n' "$pf" >&2
         return 1
     }
+
+    # Wallpaper autostart (Meridian-owned; no ~/.config/hypr changes).
+    autostart_hyprpaper
 
     printf 'mer-shell: launching %s -n -p %s (pid %s)\n' "$qs" "$SHELL_QML" "$$" >&2
     exec "$qs" -n -p "$SHELL_QML"
